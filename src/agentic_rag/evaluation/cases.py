@@ -1,0 +1,83 @@
+"""The question set and how it is divided."""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import StrEnum
+from pathlib import Path
+
+import dspy
+from pydantic import BaseModel, ConfigDict, TypeAdapter
+
+from agentic_rag.domain import Turn
+
+
+class Kind(StrEnum):
+    SINGLE = "single"
+    COMPOUND = "compound"
+    MULTI_HOP = "multi_hop"
+    FOLLOW_UP = "follow_up"
+    UNANSWERABLE = "unanswerable"
+
+
+class Case(BaseModel):
+    """One question with everything needed to score an answer to it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: str
+    kind: Kind
+    question: str
+    answer: str
+    facts: tuple[str, ...]
+    """What a correct answer must contain. `|` separates accepted spellings."""
+    sources: tuple[str, ...]
+    """Ids of the documents the answer needs. Empty when there is no answer."""
+    history: tuple[Turn, ...] = ()
+
+    @property
+    def answerable(self) -> bool:
+        return bool(self.sources)
+
+    def to_example(self) -> dspy.Example:
+        return dspy.Example(question=self.question, history=self.history, case=self).with_inputs(
+            "question", "history"
+        )
+
+
+def load_cases(path: Path) -> list[Case]:
+    cases = TypeAdapter(list[Case]).validate_json(path.read_bytes())
+    if len({case.id for case in cases}) != len(cases):
+        raise ValueError(f"Duplicate question ids in {path}")
+    return cases
+
+
+@dataclass(frozen=True, slots=True)
+class Split:
+    train: tuple[Case, ...]
+    """Optimizers learn from these."""
+    validation: tuple[Case, ...]
+    """Optimizers choose between candidates with these."""
+    holdout: tuple[Case, ...]
+    """Never shown to an optimizer. Only these give an honest score."""
+
+
+def split_cases(
+    cases: Sequence[Case], *, train: float = 0.45, validation: float = 0.2, salt: str = "split-39"
+) -> Split:
+    """Assign each question by a hash of its id.
+
+    A question therefore stays in its group when others are added, removed or reordered. With
+    a random split, old holdout questions would leak into training after every change.
+
+    The salt was chosen, before any scores were known, so that each group has a mix of kinds.
+    """
+    groups: tuple[list[Case], list[Case], list[Case]] = ([], [], [])
+    for case in cases:
+        digest = hashlib.sha256(f"{salt}:{case.id}".encode()).digest()
+        position = int.from_bytes(digest[:8]) / 2**64
+        group = 0 if position < train else 1 if position < train + validation else 2
+        groups[group].append(case)
+    return Split(*(tuple(group) for group in groups))
