@@ -1,0 +1,63 @@
+{
+  "parse_question.predict": {
+    "traces": [],
+    "train": [],
+    "demos": [],
+    "signature": {
+      "instructions": "Prepare a user's question for a document search.\n\nFirst, replace pronouns and vague references (\"it\", \"that person\", \"there\") with what they refer to in the conversation. If there is no conversation, keep the question's meaning unchanged.\n\nThen list the separate questions it contains. Keep a question whole when its second half depends on the answer to the first. Never answer, and never add facts, names, or details that the user did not state.\n\nMake each listed question work as a search query. Where the user describes a role, object, or rule in loose everyday wording, you may add one or two alternative words that a document would likely use for the same thing (for example a formal job title, a rule, a policy, or a procedure), placed in parentheses after the original wording. Keep the original wording too. Do not guess specific answers, and do not add alternatives when the wording is already precise.",
+      "fields": [
+        {
+          "prefix": "Conversation:",
+          "description": "Earlier turns, oldest first. May be empty."
+        },
+        {
+          "prefix": "Question:",
+          "description": "${question}"
+        },
+        {
+          "prefix": "Standalone Question:",
+          "description": "Clear without the conversation"
+        },
+        {
+          "prefix": "Separate Questions:",
+          "description": "Usually one, at most four"
+        }
+      ]
+    },
+    "lm": null
+  },
+  "write_answer.predict": {
+    "traces": [],
+    "train": [],
+    "demos": [],
+    "signature": {
+      "instructions": "Answer the question using only the numbered passages.\n\nPut the number of the supporting passage in square brackets after each fact, like [2].\nBe brief and give exact names and numbers. If the passages do not contain the answer, say\nso in one sentence and set `answered` to false. Do not guess.",
+      "fields": [
+        {
+          "prefix": "Question:",
+          "description": "${question}"
+        },
+        {
+          "prefix": "Passages:",
+          "description": "${passages}"
+        },
+        {
+          "prefix": "Answer:",
+          "description": "${answer}"
+        },
+        {
+          "prefix": "Answered:",
+          "description": "False if the passages do not contain the answer"
+        }
+      ]
+    },
+    "lm": null
+  },
+  "metadata": {
+    "dependency_versions": {
+      "python": "3.12",
+      "dspy": "3.5.1",
+      "cloudpickle": "3.1"
+    }
+  }
+}
