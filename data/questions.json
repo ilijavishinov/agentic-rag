@@ -1,0 +1,32 @@
+[
+  {"id": "runway-thickness", "kind": "single", "question": "How thick must the ice runway be?", "answer": "At least 1.2 metres.", "facts": ["1.2 m"], "sources": ["supply-flights"]},
+  {"id": "shower-limit", "kind": "single", "question": "How long may I shower?", "answer": "Three minutes, every second day.", "facts": ["three minutes|3 minutes"], "sources": ["water"]},
+  {"id": "emergency-channel", "kind": "single", "question": "Which radio channel is only for emergencies?", "answer": "Channel 16.", "facts": ["16"], "sources": ["radio"]},
+  {"id": "clinic-hours", "kind": "single", "question": "When is the clinic open?", "answer": "Every morning from 09:00 to 11:00.", "facts": ["09:00|9:00", "11:00"], "sources": ["medical-care"]},
+  {"id": "generator-fuel", "kind": "single", "question": "How much fuel does generator G2 burn at full load?", "answer": "22 litres per hour.", "facts": ["22 l"], "sources": ["generators"]},
+  {"id": "data-quota", "kind": "single", "question": "How much internet data does each person get per week?", "answer": "500 megabytes.", "facts": ["500 m"], "sources": ["internet"]},
+  {"id": "peanuts", "kind": "single", "question": "Which food is banned from the galley?", "answer": "Peanuts.", "facts": ["peanut"], "sources": ["kitchen"]},
+  {"id": "core-length", "kind": "single", "question": "What is the maximum length of a sawn ice core piece?", "answer": "One metre.", "facts": ["one metre|1 metre|1 m|one meter|1 meter"], "sources": ["ice-cores"]},
+  {"id": "duty-reward", "kind": "single", "question": "What do I get for a week of house duty?", "answer": "One free day, taken within a month.", "facts": ["free day|day off"], "sources": ["house-duty"]},
+  {"id": "level-two-wind", "kind": "single", "question": "What am I allowed to do outside at condition level 2?", "answer": "Go out in pairs only, inside the flagged perimeter.", "facts": ["pairs", "perimeter"], "sources": ["weather-limits"]},
+
+  {"id": "two-vehicles", "kind": "compound", "question": "How many seats does the Skua have, and where are the vehicle keys kept?", "answer": "Three seats; the keys hang in the locked cabinet beside the workshop door.", "facts": ["three|3", "cabinet"], "sources": ["snow-vehicles"]},
+  {"id": "bread-and-video", "kind": "compound", "question": "On which days is bread baked, and when can I make video calls?", "answer": "Bread on Monday, Wednesday and Saturday; video calls between 22:00 and 06:00.", "facts": ["wednesday", "22:00|10 pm"], "sources": ["kitchen", "internet"]},
+  {"id": "baggage-and-medicine", "kind": "compound", "question": "What is the baggage limit, and how much prescription medicine should I bring?", "answer": "23 kilograms of baggage, and medicine for the whole season plus 60 days.", "facts": ["23 k", "60 days|sixty days"], "sources": ["supply-flights", "medical-care"]},
+  {"id": "tests-and-antennas", "kind": "compound", "question": "When are the backup generators tested, and how often are the antennas checked for ice?", "answer": "Generators every Tuesday at 14:00; antennas on the first day of every month.", "facts": ["tuesday", "month"], "sources": ["generators", "radio"]},
+
+  {"id": "engine-block", "kind": "multi_hop", "question": "What is the name of the person who must allow someone to open a generator's engine block?", "answer": "Ilse Marten, the winter lead.", "facts": ["Ilse Marten"], "sources": ["generators", "station-roles"]},
+  {"id": "missed-calls", "kind": "multi_hop", "question": "A party on a trip missed two calls in a row. Where do the rescuers gather?", "answer": "In the vehicle shed, because two missed calls start the Amber procedure.", "facts": ["vehicle shed"], "sources": ["field-trips", "emergency-levels"]},
+  {"id": "fresh-food-temperature", "kind": "multi_hop", "question": "How warm is the place where fresh food goes after a plane is unloaded?", "answer": "+4 °C, in Cold Store B.", "facts": ["4 °C|4°C|4 degrees"], "sources": ["supply-flights", "cold-stores"]},
+  {"id": "long-trip-seats", "kind": "multi_hop", "question": "We are planning a 40 kilometre trip. How many people fit in the vehicle we have to use?", "answer": "Six, because trips of more than 10 kilometres use the Petrel.", "facts": ["six|6"], "sources": ["field-trips", "snow-vehicles"]},
+  {"id": "red-bin-register", "kind": "multi_hop", "question": "Who, by name, keeps the list of used batteries and chemicals?", "answer": "Ben Achterberg, the logistics coordinator.", "facts": ["Ben Achterberg"], "sources": ["waste", "station-roles"]},
+  {"id": "core-shipping-month", "kind": "multi_hop", "question": "In which month are the ice cores flown out?", "answer": "February, with flight S4, the last of the season.", "facts": ["february"], "sources": ["ice-cores", "supply-flights"]},
+  {"id": "amber-leader", "kind": "multi_hop", "question": "What is the name of the person who leads the response when someone may be in danger?", "answer": "Priya Nandakumar, the field safety officer.", "facts": ["Priya Nandakumar"], "sources": ["emergency-levels", "station-roles"]},
+  {"id": "melter-start-day", "kind": "multi_hop", "question": "On which weekday does a new person become responsible for filling the snow melter?", "answer": "Friday, when the house duty changes.", "facts": ["friday"], "sources": ["water", "house-duty"]},
+
+  {"id": "deputy-follow-up", "kind": "follow_up", "question": "And who is the deputy?", "answer": "Tomas Reuben.", "facts": ["Tomas Reuben"], "sources": ["station-roles"], "history": [{"question": "Who is the winter lead?", "answer": "The winter lead is Ilse Marten [1]."}]},
+  {"id": "range-follow-up", "kind": "follow_up", "question": "How far can it drive?", "answer": "240 kilometres.", "facts": ["240"], "sources": ["snow-vehicles"], "history": [{"question": "Which vehicle has six seats?", "answer": "The Petrel has six seats [1]."}]},
+
+  {"id": "dog-policy", "kind": "unanswerable", "question": "Can I bring my dog to the station?", "answer": "The handbook does not say.", "facts": [], "sources": []},
+  {"id": "salary", "kind": "unanswerable", "question": "What salary does the cook earn?", "answer": "The handbook does not say.", "facts": [], "sources": []}
+]
