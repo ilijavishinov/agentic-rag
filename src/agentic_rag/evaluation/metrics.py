@@ -74,7 +74,10 @@ class CitationMetric(Metric):
 
 
 class SourceRecallMetric(Metric):
-    """The share of needed documents that the searches found, whatever the answer says."""
+    """The share of needed documents that the searches found, whatever the answer says.
+
+    It counts documents, not passages: the right document with the wrong section still counts.
+    """
 
     def assess(self, case: Case, prediction: dspy.Prediction) -> Assessment | None:
         if not case.answerable:
@@ -83,7 +86,7 @@ class SourceRecallMetric(Metric):
         missed = [source for source in case.sources if source not in found]
         score = 1 - len(missed) / len(case.sources)
         if not missed:
-            return Assessment(score, "The searches found every needed document.")
+            return Assessment(score, "The searches found a passage from every needed document.")
         searches = list(getattr(prediction, "searches", ()))
         return Assessment(score, f"The searches {searches} never found {missed}.")
 

@@ -64,6 +64,16 @@ def test_ask_streams_an_answer_with_sources(fake: FakeModel) -> None:
     assert "[1] Supply Flights > Runway" in output
 
 
+def test_chat_remembers_earlier_turns(fake: FakeModel) -> None:
+    run("ingest")
+    typed = "How thick must the ice runway be?\nWho measures it?\n\n"
+    result = CliRunner().invoke(app, ["chat", "-w", "standard"], input=typed)
+    assert result.exit_code == 0, result.output
+    first, second = fake.prompts_for("standalone_question")
+    assert "(none)" in first
+    assert "Assistant: At least 1.2 metres [1]." in second
+
+
 def test_optimize_then_inspect_then_evaluate(fake: FakeModel) -> None:
     run("ingest")
     assert "Saved" in run("optimize", "-w", "standard", "-o", "bootstrap")

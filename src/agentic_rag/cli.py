@@ -48,6 +48,7 @@ class Part(StrEnum):
     TRAIN = "train"
     VALIDATION = "validation"
     HOLDOUT = "holdout"
+    ALL = "all"
 
 
 WorkflowOption = Annotated[
@@ -126,15 +127,18 @@ def evaluate_retrieval(limit: int = 4) -> None:
 def evaluate(
     workflow: WorkflowOption = WorkflowName.STANDARD,
     prompts: PromptsOption = None,
-    part: Annotated[Part, typer.Option(help="Which questions to use.")] = Part.HOLDOUT,
+    part: Annotated[
+        Part, typer.Option(help="Which questions. `all` is only fair for default prompts.")
+    ] = Part.HOLDOUT,
     kind: Annotated[Kind | None, typer.Option(help="Only this kind of question.")] = None,
     judge: Annotated[bool, typer.Option(help="Also let the model grade each answer.")] = False,
     rerank: RerankOption = False,
 ) -> None:
     """Answer a group of questions and score the answers."""
     application = _connect(rerank)
-    split = split_cases(load_cases(application.settings.questions))
-    cases = [case for case in getattr(split, part) if kind in (None, case.kind)]
+    everything = load_cases(application.settings.questions)
+    group = everything if part == Part.ALL else getattr(split_cases(everything), part)
+    cases = [case for case in group if kind in (None, case.kind)]
     if not cases:
         raise typer.BadParameter(f"There are no {kind} questions in the {part} group")
     grader = JudgeMetric(StepSettings(lm=application.models.at(Effort.MEDIUM))) if judge else None
@@ -173,7 +177,7 @@ def optimize(
 
     This sends many requests and uses up your Claude plan. Start with a small budget.
     """
-    application = _connect(rerank=False)
+    application = _connect(rerank=False, log_level=logging.INFO)
     split = split_cases(load_cases(application.settings.questions))
     tool = _build_optimizer(application, optimizer, step or [], budget)
     improved = tool.optimize(application.workflow(workflow), split.train, split.validation)
@@ -206,8 +210,8 @@ def prompts(
             typer.secho(f"+ {new}", fg="green")
 
 
-def _connect(rerank: bool) -> Application:
-    logging.getLogger("dspy").setLevel(logging.WARNING)
+def _connect(rerank: bool, log_level: int = logging.WARNING) -> Application:
+    logging.getLogger("dspy").setLevel(log_level)
     application = Application(Settings(rerank=rerank))
     application.connect()
     return application

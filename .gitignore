@@ -12,5 +12,3 @@ dist/
 
 # Built by `rag ingest`
 data/index.db
-# Written by `rag optimize` while it runs
-runs/
