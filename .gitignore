@@ -1,0 +1,16 @@
+__pycache__/
+*.py[oc]
+.venv/
+dist/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.idea/
+.vscode/
+.env
+
+# Built by `rag ingest`
+data/index.db
+# Written by `rag optimize` while it runs
+runs/
