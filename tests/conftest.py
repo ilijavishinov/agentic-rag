@@ -1,23 +1,27 @@
-"""Shared test helpers. No test in this folder needs the network, except those marked `live`."""
+"""Shared test helpers. No test in this folder needs the network, except those marked `live`
+and the browser tests when they run with `--real-claude`."""
 
 from __future__ import annotations
 
-import json
 import re
+import shutil
 from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import dspy
 import pytest
 from dspy.lm15 import Message, Request, Response, TextPart, Usage, response_to_events
 
+from agentic_rag import application
 from agentic_rag.domain import Chunk
+from agentic_rag.llm import CallLedger, Effort
 from agentic_rag.retrieval import KeywordRetriever
+from replies import wanted_fields, write_reply
+
+DATA = Path(__file__).parents[1] / "data"
 
 type Reply = dict[str, Any] | Callable[[str], dict[str, Any]]
-
-_XML_FIELDS = re.compile(r"<(\w+)>\n(?:\{\1\}|<item>)")
-_JSON_FIELDS = re.compile(r"Respond with a JSON object in the following order of fields: (.*)")
 
 
 class FakeModel:
@@ -45,9 +49,7 @@ class FakeModel:
             for part in message.parts
             if isinstance(part, TextPart)
         )
-        last = request.messages[-1].parts[-1].text
-        as_json = _JSON_FIELDS.search(last)
-        fields = re.findall(r"`(\w+)`", as_json[1]) if as_json else _XML_FIELDS.findall(last)
+        fields, as_json = wanted_fields(request.messages[-1].parts[-1].text)
         key = next((field for field in fields if field in self.replies), None)
         assert key is not None, f"No reply scripted for a step with the outputs {fields}"
         self.prompts.append((key, prompt))
@@ -59,7 +61,7 @@ class FakeModel:
         return Response(
             id=None,
             model="fake",
-            message=Message.assistant(json.dumps(values) if as_json else _to_xml(values)),
+            message=Message.assistant(write_reply(values, as_json=as_json)),
             finish_reason="stop",
             usage=Usage(input_tokens=1, output_tokens=1),
         )
@@ -68,16 +70,12 @@ class FakeModel:
         return iter(response_to_events(self.complete(request)))
 
 
-def _to_xml(values: dict[str, Any]) -> str:
-    return "\n\n".join(
-        f"<{name}>\n{_xml_value(value)}\n</{name}>" for name, value in values.items()
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--real-claude",
+        action="store_true",
+        help="Run the e2e tests with the real Claude Code. Uses your plan, about 25 calls.",
     )
-
-
-def _xml_value(value: Any) -> str:
-    if isinstance(value, list):
-        return "\n".join(f"<item>\n{_xml_value(item)}\n</item>" for item in value)
-    return value if isinstance(value, str) else json.dumps(value)
 
 
 def echo_question(prompt: str) -> dict[str, Any]:
@@ -113,3 +111,23 @@ def chunks() -> list[Chunk]:
 @pytest.fixture
 def retriever(chunks: list[Chunk]) -> KeywordRetriever:
     return KeywordRetriever(chunks)
+
+
+@pytest.fixture
+def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeModel:
+    """A copy of the project data and a fake model instead of Claude Code."""
+    shutil.copytree(DATA / "handbook", tmp_path / "data/handbook")
+    shutil.copy(DATA / "questions.json", tmp_path / "data")
+    monkeypatch.chdir(tmp_path)
+    fake = FakeModel().on("standalone_question", echo_question)
+    fake.on("answer", {"answer": "At least 1.2 metres [1].", "answered": True})
+
+    class FakeModels:
+        def __init__(self, model: str) -> None:
+            self.ledger = CallLedger()
+
+        def at(self, effort: Effort) -> dspy.LM:
+            return dspy.LM("fake/model", engine=fake, cache=False)
+
+    monkeypatch.setattr(application, "LanguageModels", FakeModels)
+    return fake

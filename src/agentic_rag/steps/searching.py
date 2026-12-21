@@ -1,4 +1,4 @@
-"""Running a search, with an optional second look by the model."""
+"""Running a search, with an optional second look by a reranker."""
 
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ class RerankSignature(dspy.Signature):  # type: ignore[misc]
 
 
 class RerankPassages(Step):
-    """A reranker that asks the language model. Any other callable works as well."""
+    """A reranker that asks the language model. `CrossEncoderReranker` is the local one."""
 
     signature = RerankSignature
 
@@ -49,8 +49,9 @@ class Search(dspy.Module):  # type: ignore[misc]
     """Retrieves passages and, if a reranker is given, improves their order.
 
     The reranker is an attribute of this module and not hidden inside a retriever. That way
-    optimizers can find its prompt. Reranking is never required: when it fails, the
-    original order is used.
+    optimizers can find its prompt. When reranking fails, the original order is used, because an
+    answer from slightly worse passages is better than none. With `strict`, the error is raised:
+    an evaluation of the reranker must not score the original order by mistake.
     """
 
     def __init__(
@@ -60,12 +61,14 @@ class Search(dspy.Module):  # type: ignore[misc]
         *,
         limit: int = 4,
         candidates: int = 12,
+        strict: bool = False,
     ) -> None:
         super().__init__()
         self.retriever = retriever
         self.reranker = reranker
         self.limit = limit
         self._candidates = candidates
+        self._strict = strict
 
     def forward(self, query: SearchQuery) -> list[SearchHit]:
         if self.reranker is None:
@@ -80,6 +83,8 @@ class Search(dspy.Module):  # type: ignore[misc]
         try:
             ranking = self.reranker(question, hits)
         except Exception:
+            if self._strict:
+                raise
             logger.warning("Reranking failed, keeping the original order", exc_info=True)
             return hits
         chosen = [position for position in dict.fromkeys(ranking) if 0 <= position < len(hits)]

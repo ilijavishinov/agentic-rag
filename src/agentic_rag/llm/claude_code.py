@@ -42,6 +42,7 @@ from dspy.lm15 import (
 )
 
 from agentic_rag.llm.ledger import CallLedger, CallRecord
+from agentic_rag.stopping import stop_requested
 
 PROVIDER = "claude-code"
 
@@ -90,22 +91,22 @@ class ClaudeCodeEngine:
                 f"'{self._options.executable}' was not found. Install Claude Code and log in first."
             )
         self._executable = executable
-        # An empty folder, so no project instructions can slip into the prompt.
-        self._folder = tempfile.mkdtemp(prefix="agentic-rag-")
 
     def complete(self, request: Request) -> Response:
         """Run one request and wait for the whole reply."""
+        _raise_if_stopped()
         system, prompt = render_request(request)
         started = time.perf_counter()
         try:
-            process = subprocess.run(
-                self._command(request.model, system, streaming=False),
-                input=prompt,
-                capture_output=True,
-                text=True,
-                cwd=self._folder,
-                timeout=self._options.timeout_seconds,
-            )
+            with _empty_folder() as folder:
+                process = subprocess.run(
+                    self._command(request.model, system, streaming=False),
+                    input=prompt,
+                    capture_output=True,
+                    text=True,
+                    cwd=folder,
+                    timeout=self._options.timeout_seconds,
+                )
         except subprocess.TimeoutExpired as error:
             raise TransportError(self._timeout_message()) from error
 
@@ -124,16 +125,17 @@ class ClaudeCodeEngine:
 
     def stream(self, request: Request) -> Iterator[StreamEvent]:
         """Run one request and yield the text while it is being written."""
+        _raise_if_stopped()
         system, prompt = render_request(request)
         started = time.perf_counter()
-        with tempfile.TemporaryFile("w+") as errors:
+        with _empty_folder() as folder, tempfile.TemporaryFile("w+") as errors:
             process = subprocess.Popen(
                 self._command(request.model, system, streaming=True),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=errors,
                 text=True,
-                cwd=self._folder,
+                cwd=folder,
             )
             timer = threading.Timer(self._options.timeout_seconds, process.kill)
             timer.start()
@@ -145,6 +147,7 @@ class ClaudeCodeEngine:
                 yield StreamStartEvent(model=request.model)
                 result: dict[str, Any] | None = None
                 for line in process.stdout:
+                    _raise_if_stopped()
                     event = _parse_json(line)
                     if event is None:
                         continue
@@ -208,8 +211,8 @@ class ClaudeCodeEngine:
 def render_request(request: Request) -> tuple[str, str]:
     """Turn a DSPy request into the two texts the command line accepts: system and user.
 
-    One message passes through unchanged. Several messages (few-shot examples, or the
-    earlier steps of an agent) are written out as a transcript.
+    One message passes through unchanged. Several messages (the earlier steps
+    of an agent) are written out as a transcript.
     """
     system = _system_text(request)
     if len(request.messages) == 1:
@@ -219,6 +222,17 @@ def render_request(request: Request) -> tuple[str, str]:
         for message in request.messages
     ]
     return f"{system}\n\n{_TRANSCRIPT_NOTE}".strip(), "\n\n".join(turns)
+
+
+def _empty_folder() -> tempfile.TemporaryDirectory[str]:
+    """Where Claude Code runs, so that no project instructions can slip into the prompt."""
+    return tempfile.TemporaryDirectory(prefix="agentic-rag-")
+
+
+def _raise_if_stopped() -> None:
+    if stop_requested():
+        # DSPy does not retry this type of error.
+        raise InvalidRequestError("The run was stopped", provider=PROVIDER)
 
 
 def _system_text(request: Request) -> str:

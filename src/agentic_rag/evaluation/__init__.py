@@ -17,7 +17,6 @@ from agentic_rag.evaluation.metrics import (
     Metric,
     SourceRecallMetric,
     as_feedback,
-    as_score,
     default_metric,
 )
 
@@ -37,7 +36,6 @@ __all__ = [
     "SourceRecallMetric",
     "Split",
     "as_feedback",
-    "as_score",
     "default_metric",
     "evaluate_search",
     "load_cases",

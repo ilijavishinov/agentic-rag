@@ -12,3 +12,12 @@ dist/
 
 # Built by `rag ingest`
 data/index.db
+
+# Downloaded by `--rerank cross-encoder`
+data/models/
+
+# Built by `rag build-graph -g lightrag`
+data/lightrag/
+
+# Downloaded and filled by `scripts/local_neo4j.py`
+.neo4j/

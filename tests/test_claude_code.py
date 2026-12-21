@@ -3,7 +3,9 @@
 import json
 import stat
 import sys
+import tempfile
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import dspy
@@ -20,11 +22,12 @@ from dspy.lm15 import (
 
 from agentic_rag.llm import CallLedger, ClaudeCodeEngine, ClaudeCodeOptions
 from agentic_rag.llm.claude_code import render_request
+from agentic_rag.stopping import stopped_by
 
 FAKE_PROGRAM = """#!{python}
 import json, pathlib, sys, time
 here = pathlib.Path(__file__).parent
-call = dict(args=sys.argv[1:], stdin=sys.stdin.read())
+call = dict(args=sys.argv[1:], stdin=sys.stdin.read(), folder=str(pathlib.Path.cwd()))
 (here / "call.json").write_text(json.dumps(call))
 for line in (here / "output.txt").read_text().splitlines():
     if line == "SLEEP":
@@ -160,6 +163,36 @@ def test_a_hanging_process_is_stopped(claude: FakeClaude, streaming: bool) -> No
     engine = ClaudeCodeEngine(options)
     with pytest.raises(TransportError):
         list(engine.stream(REQUEST)) if streaming else engine.complete(REQUEST)
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_a_call_leaves_no_folder_behind(
+    claude: FakeClaude, engine: ClaudeCodeEngine, monkeypatch: pytest.MonkeyPatch, streaming: bool
+) -> None:
+    temporary = claude.path.parent / "temporary"
+    temporary.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temporary))
+    claude.prints(result())
+    list(engine.stream(REQUEST)) if streaming else engine.complete(REQUEST)
+    assert Path(claude.call["folder"]).parent == temporary
+    assert list(temporary.iterdir()) == []
+
+
+def test_a_stopped_run_makes_no_more_calls(claude: FakeClaude, engine: ClaudeCodeEngine) -> None:
+    claude.prints(delta("Hel"), delta("lo"), result())
+    stop = Event()
+    with stopped_by(stop):
+        events = engine.stream(REQUEST)
+        assert [next(events).type, next(events).type] == ["start", "delta"]
+        stop.set()
+        with pytest.raises(InvalidRequestError, match="stopped"):
+            next(events)
+        (claude.path.parent / "call.json").unlink()
+        with pytest.raises(InvalidRequestError, match="stopped"):
+            engine.complete(REQUEST)
+        with pytest.raises(InvalidRequestError, match="stopped"):
+            next(engine.stream(REQUEST))
+    assert not (claude.path.parent / "call.json").exists()
 
 
 def test_several_messages_become_a_transcript() -> None:

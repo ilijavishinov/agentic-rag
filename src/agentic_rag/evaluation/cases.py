@@ -32,7 +32,8 @@ class Case(BaseModel):
     question: str
     answer: str
     facts: tuple[str, ...]
-    """What a correct answer must contain. `|` separates accepted spellings."""
+    """What a correct answer must contain, as whole words. `|` separates accepted spellings. A `*`
+    at the end lets the word go on: `22 l*` accepts litres, `month*` accepts monthly."""
     sources: tuple[str, ...]
     """Ids of the documents the answer needs. Empty when there is no answer."""
     history: tuple[Turn, ...] = ()

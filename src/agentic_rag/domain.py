@@ -44,6 +44,16 @@ class SearchHit:
 
 
 @dataclass(frozen=True, slots=True)
+class Fact:
+    """How one thing relates to another, as stated in one chunk. The edges of the graph."""
+
+    chunk_id: str
+    subject: str
+    relation: str
+    object: str
+
+
+@dataclass(frozen=True, slots=True)
 class Turn:
     """One earlier question and its answer."""
 

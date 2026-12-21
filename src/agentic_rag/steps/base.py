@@ -33,7 +33,7 @@ class Step(dspy.Module):  # type: ignore[misc]
 
     Subclasses set `signature` and write a `forward` that takes and returns plain Python
     types. Workflows therefore never deal with prompts. Optimizers see `self.predict` and
-    may change its instructions and examples.
+    may change its instructions.
     """
 
     signature: ClassVar[type[dspy.Signature]]

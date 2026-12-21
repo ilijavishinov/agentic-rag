@@ -55,6 +55,19 @@ class Workflow(dspy.Module):  # type: ignore[misc]
         """Collect passages in `evidence` and write an answer from them."""
         raise NotImplementedError
 
+    def load_state(self, state: dict[str, Any], **options: Any) -> None:
+        """Prompts that were saved without Claude's reranker also fit a workflow that has it.
+
+        The reranker is an option, so a file may not mention it. It then keeps its own prompt. Any
+        other missing step is still an error, because the file is from a different workflow.
+        """
+        kept = {
+            name: parameter.dump_state()
+            for name, parameter in self.named_parameters()
+            if "reranker" in name.split(".") and name not in state
+        }
+        super().load_state({**state, **kept}, **options)
+
     @property
     def answer_predictor(self) -> Any | None:
         """The predictor whose `answer` field can be streamed to the user, if there is one."""

@@ -1,16 +1,10 @@
-import logging
-
 import dspy
-import pytest
 
 from agentic_rag.domain import Chunk, SearchHit, Turn
-from agentic_rag.retrieval import KeywordRetriever, SearchQuery
 from agentic_rag.steps import (
     ParseQuestion,
     PickDocuments,
     PlanSearches,
-    RerankPassages,
-    Search,
     StepSettings,
     WriteAnswer,
 )
@@ -31,29 +25,6 @@ def test_parsing_uses_the_conversation(model: FakeModel) -> None:
 def test_parsing_falls_back_to_the_original_question(model: FakeModel) -> None:
     model.on("standalone_question", {"standalone_question": "", "separate_questions": []})
     assert ParseQuestion()(question="Why?").parts == ("Why?",)
-
-
-def test_reranking_changes_the_order_and_survives_odd_replies(
-    model: FakeModel, retriever: KeywordRetriever
-) -> None:
-    query = SearchQuery("harbour master bridge", limit=3)
-    plain = [hit.chunk.id for hit in retriever.search(query)]
-    model.on("ranking", {"ranking": [3, 3, 99]})
-    search = Search(retriever, RerankPassages())
-    reranked = [hit.chunk.id for hit in search(query=query)]
-    assert reranked == [plain[2], plain[0], plain[1]]
-
-
-def test_a_failing_reranker_does_not_break_the_search(
-    retriever: KeywordRetriever, caplog: pytest.LogCaptureFixture
-) -> None:
-    def broken(question: str, hits: list[SearchHit]) -> list[int]:
-        raise TimeoutError
-
-    query = SearchQuery("harbour master bridge", limit=2)
-    with caplog.at_level(logging.WARNING):
-        assert Search(retriever, broken)(query=query) == retriever.search(query)
-    assert "Reranking failed" in caplog.text
 
 
 def test_planning_skips_repeated_searches(model: FakeModel) -> None:

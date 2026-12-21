@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from statistics import mean
+from typing import Any
 
 import dspy
 
+from agentic_rag.domain import SearchHit
 from agentic_rag.evaluation.cases import Case, Kind
 from agentic_rag.evaluation.metrics import Metric, SourceRecallMetric, as_feedback
 from agentic_rag.llm import LMCallCounter
-from agentic_rag.retrieval import Retriever, SearchQuery
+from agentic_rag.retrieval import SearchQuery
 from agentic_rag.workflows import Workflow
 
 
@@ -29,6 +31,7 @@ class Row:
 class Report:
     rows: tuple[Row, ...]
     model_calls: int
+    """Calls made by the workflow. Those of a judge are left out."""
 
     @property
     def score(self) -> float:
@@ -66,12 +69,20 @@ class Evaluator:
 
     def run(self, workflow: Workflow) -> Report:
         counter = LMCallCounter()
+        callbacks = list(dspy.settings.callbacks)
+        score = as_feedback(self._metric)
+
+        def uncounted(*args: Any, **kwargs: Any) -> dspy.Prediction:
+            # A judge calls the model too, but the workflow does not need those calls.
+            with dspy.context(callbacks=callbacks):
+                return score(*args, **kwargs)
+
         evaluate = dspy.Evaluate(
             devset=[case.to_example() for case in self._cases],
-            metric=as_feedback(self._metric),
+            metric=uncounted,
             num_threads=self._threads,
         )
-        with dspy.context(callbacks=[*dspy.settings.callbacks, counter]):
+        with dspy.context(callbacks=[*callbacks, counter]):
             result = evaluate(workflow)
         rows = [self._row(*entry) for entry in result.results]
         return Report(tuple(rows), model_calls=counter.count)
@@ -100,16 +111,19 @@ class SearchReport:
 
 
 def evaluate_search(
-    retriever: Retriever, cases: Sequence[Case], *, limit: int = 4
+    search: Callable[[SearchQuery], list[SearchHit]], cases: Sequence[Case], *, limit: int = 4
 ) -> dict[Kind, SearchReport]:
-    """Score a retriever on the raw questions. Uses no model, so it is instant and free."""
+    """Score a search on the raw questions, without writing any answers.
+
+    `search` is the `search` method of a retriever, or a `Search` that also reranks.
+    """
     table = {}
     for kind in Kind:
         recalls, ranks = [], []
         for case in cases:
             if case.kind != kind or not case.answerable:
                 continue
-            hits = retriever.search(SearchQuery(case.question, limit=limit))
+            hits = search(SearchQuery(case.question, limit=limit))
             found = [hit.chunk.document_id for hit in hits]
             recalls.append(len(set(found) & set(case.sources)) / len(case.sources))
             ranks.append(

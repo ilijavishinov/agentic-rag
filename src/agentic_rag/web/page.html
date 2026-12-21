@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agentic-rag</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f6f7f8, #14181b);
+    --surface: light-dark(#ffffff, #1d2327);
+    --text: light-dark(#1b2428, #e3e8ea);
+    --quiet: light-dark(#5b686e, #97a4aa);
+    --line: light-dark(#d9dfe2, #333c41);
+    --accent: light-dark(#0b6477, #6cc3d5);
+    --on-accent: light-dark(#ffffff, #0d2329);
+    --problem: light-dark(#a32a1c, #f0978b);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; min-height: 100dvh; display: flex; flex-direction: column;
+    background: var(--page); color: var(--text);
+    font: 16px/1.55 system-ui, sans-serif;
+  }
+  header, main, form { width: 100%; max-width: 46rem; margin: 0 auto; padding: 0 1.25rem; }
+  header { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; padding-block: 1rem; }
+  h1 { font-size: 1.05rem; margin: 0; flex: 1; white-space: nowrap; }
+  main { flex: 1; padding-bottom: 1.5rem; }
+  button, select, textarea { font: inherit; color: inherit; }
+  button, select {
+    background: var(--surface); border: 1px solid var(--line); border-radius: .4rem;
+    padding: .35rem .7rem; cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .quiet { color: var(--quiet); font-size: .875rem; }
+  #examples { display: grid; gap: .5rem; justify-items: start; }
+  #examples button { text-align: left; }
+  article { padding: 1.25rem 0; border-top: 1px solid var(--line); }
+  article h2 { font-size: 1rem; margin: 0 0 .5rem; overflow-wrap: anywhere; }
+  details { color: var(--quiet); font-size: .875rem; }
+  summary { cursor: pointer; }
+  details ol { margin: .25rem 0; padding-left: 1.4rem; }
+  .answer { white-space: pre-wrap; overflow-wrap: anywhere; margin: .75rem 0; }
+  .marker { color: var(--accent); font-size: .85em; font-weight: 600; text-decoration: none; }
+  .sources { list-style: none; margin: 0; padding: 0; font-size: .875rem; }
+  .sources li:target { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+  .problem { color: var(--problem); white-space: pre-wrap; overflow-wrap: anywhere; }
+  form {
+    position: sticky; bottom: 0; display: flex; gap: .5rem; align-items: end;
+    padding-block: .75rem 1rem; background: var(--page);
+  }
+  textarea {
+    flex: 1; min-width: 0; resize: none; field-sizing: content; max-height: 10rem;
+    padding: .55rem .7rem; background: var(--surface);
+    border: 1px solid var(--line); border-radius: .4rem;
+  }
+  form button { padding: .55rem 1.1rem; background: var(--accent); color: var(--on-accent); border-color: transparent; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Calder Station handbook</h1>
+  <label class="quiet">Workflow <select id="workflow"></select></label>
+  <button id="reset" type="button">New conversation</button>
+  <div id="hint" class="quiet" style="flex-basis: 100%"></div>
+</header>
+
+<main>
+  <section id="examples">
+    <p class="quiet" style="margin: 0">Ask anything about the station, for example:</p>
+    <button type="button">How thick must the ice runway be?</button>
+    <button type="button">What is the name of the person who must allow someone to open a generator's engine block?</button>
+    <button type="button">Can I bring my dog to the station?</button>
+  </section>
+  <div id="conversation"></div>
+</main>
+
+<form>
+  <textarea id="question" rows="1" aria-label="Question" placeholder="Your question" autofocus></textarea>
+  <button id="send">Ask</button>
+</form>
+
+<script type="module">
+const HINTS = {
+  "standard": "Searches once, then answers.",
+  "two-pass": "Searches broadly, then again inside the documents it picked.",
+  "multi-hop": "Plans, searches and checks in a loop until the evidence is enough.",
+  "agent": "The model decides what to look up and when it is done.",
+};
+const $ = (id) => document.getElementById(id);
+const form = document.querySelector("form");
+let turns = [];         // What the server needs to understand a follow-up question.
+let running = null;     // The AbortController of the question being answered.
+
+function add(parent, tag, className = "", text = "") {
+  const element = document.createElement(tag);
+  element.className = className;
+  element.textContent = text;
+  parent.append(element);
+  return element;
+}
+
+/** Write the answer with each [n] as a link to its source. Never uses innerHTML. */
+function showAnswer(target, answer, prefix) {
+  const sources = new Map(answer.citations.map((c) => [String(c.marker), c.source]));
+  target.replaceChildren();
+  for (const piece of answer.text.split(/(\[\d+\])/)) {
+    const number = piece.match(/^\[(\d+)\]$/)?.[1];
+    if (!sources.has(number)) { target.append(piece); continue; }
+    const link = add(target, "a", "marker", piece);
+    link.href = `#${prefix}-${number}`;
+    link.title = sources.get(number);
+  }
+}
+
+function showExchange(question) {
+  const article = add($("conversation"), "article");
+  add(article, "h2", "", question);
+  const details = add(article, "details");
+  details.open = true;
+  const summary = add(details, "summary", "", "Working…");
+  const steps = add(details, "ol");
+  const answer = add(article, "div", "answer");
+  const prefix = `source-${$("conversation").childElementCount}`;
+  const started = performance.now();
+
+  const stop = (label) => {
+    const seconds = ((performance.now() - started) / 1000).toFixed(1);
+    const count = steps.childElementCount;
+    summary.textContent = `${label} ${count} ${count === 1 ? "step" : "steps"}, ${seconds} s`;
+    details.open = false;
+  };
+  return {
+    progress: ({ message }) => add(steps, "li", "", message),
+    token: ({ text }) => answer.append(text),
+    finished: ({ answer: result }) => {
+      stop("Done:");
+      // The streamed text may hold invalid markers. This one is checked.
+      showAnswer(answer, result, prefix);
+      const list = add(article, "ul", "sources");
+      for (const { marker, source } of result.citations) {
+        add(list, "li", "", `[${marker}] ${source}`).id = `${prefix}-${marker}`;
+      }
+      if (result.rejected_markers.length) {
+        add(article, "p", "quiet", `Removed markers without a passage: ${result.rejected_markers.join(", ")}`);
+      }
+    },
+    error: ({ message }) => {
+      stop("Stopped:");
+      add(article, "p", "problem", message).setAttribute("role", "alert");
+    },
+  };
+}
+
+async function* readLines(response) {
+  let rest = "";
+  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+    const lines = (rest + chunk).split("\n");
+    rest = lines.pop();
+    yield* lines.filter(Boolean).map((line) => JSON.parse(line));
+  }
+}
+
+const atBottom = () => innerHeight + scrollY >= document.body.scrollHeight - 40;
+const toBottom = () => scrollTo(0, document.body.scrollHeight);
+
+/** Change the page and keep the newest text in view, unless the reader has scrolled up. */
+function follow(change) {
+  const following = atBottom();
+  change();
+  if (following) toBottom();
+}
+
+async function ask(question) {
+  const controller = running = new AbortController();
+  $("send").disabled = true;
+  $("examples").hidden = true;
+  const view = showExchange(question);
+  toBottom();
+  let complete = false;
+  try {
+    await ready;
+    const response = await fetch("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ question, workflow: $("workflow").value, history: turns }),
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error((await response.json()).error);
+    for await (const event of readLines(response)) {
+      follow(() => view[event.type](event));
+      if (event.type === "finished") turns.push({ question, answer: event.answer.text });
+      complete ||= event.type === "finished" || event.type === "error";
+    }
+    if (!complete) throw new Error("The connection ended before the answer was complete.");
+  } catch (error) {
+    if (!controller.signal.aborted) follow(() => view.error(error));
+  } finally {
+    if (running === controller) {
+      running = null;
+      $("send").disabled = false;
+    }
+  }
+}
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const question = $("question").value.trim();
+  if (!question || running) return;
+  $("question").value = "";
+  ask(question);
+});
+$("question").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+});
+$("examples").addEventListener("click", (event) => {
+  if (event.target.matches("button") && !running) ask(event.target.textContent);
+});
+$("reset").addEventListener("click", () => {
+  running?.abort();
+  running = null;
+  turns = [];
+  $("conversation").replaceChildren();
+  $("examples").hidden = false;
+  $("send").disabled = false;
+  $("question").focus();
+});
+
+const showHint = () => { $("hint").textContent = HINTS[$("workflow").value] ?? ""; };
+$("workflow").addEventListener("change", showHint);
+
+async function loadWorkflows() {
+  const { names, default: preferred } = await (await fetch("/api/workflows")).json();
+  for (const name of names) $("workflow").add(new Option(name, name, false, name === preferred));
+  showHint();
+}
+const ready = loadWorkflows();
+</script>
+</body>
+</html>

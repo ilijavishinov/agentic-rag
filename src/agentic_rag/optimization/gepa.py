@@ -7,13 +7,12 @@ from collections.abc import Sequence
 import dspy
 
 from agentic_rag.evaluation import Case, Metric, as_feedback
-from agentic_rag.optimization.base import PromptOptimizer, to_examples
 from agentic_rag.optimization.proposer import GeneralRuleProposer
 from agentic_rag.optimization.selection import StepRotation
 from agentic_rag.workflows import Workflow
 
 
-class GepaOptimizer(PromptOptimizer):
+class GepaOptimizer:
     """Runs a few questions, reads why they failed, rewrites one step, and tries again.
 
     GEPA keeps every version that is best on at least one validation question, so different
@@ -45,6 +44,7 @@ class GepaOptimizer(PromptOptimizer):
     def optimize(
         self, workflow: Workflow, train: Sequence[Case], validation: Sequence[Case]
     ) -> Workflow:
+        """Return an improved copy. The original stays unchanged."""
         names = [name for name, _ in workflow.named_predictors()]
         optimizer = dspy.GEPA(
             metric=as_feedback(self._metric),
@@ -56,6 +56,8 @@ class GepaOptimizer(PromptOptimizer):
             num_threads=self._threads,
         )
         improved: Workflow = optimizer.compile(
-            workflow, trainset=to_examples(train), valset=to_examples(validation)
+            workflow,
+            trainset=[case.to_example() for case in train],
+            valset=[case.to_example() for case in validation],
         )
         return improved
