@@ -12,7 +12,9 @@ plain RAG gets, where it fails, and what multi-hop search, an agent and prompt o
   tests the whole system through a real browser, also without a network.
 
 The documents are the handbook of Calder Station, an invented polar research station. Nothing in
-it is real, so the model cannot answer from memory.
+it is real, so the model cannot answer from memory. Its 36 pages are difficult on purpose: some are
+outdated, some contradict each other, some are only for certain readers, and one tries to give the
+model orders.
 
 ## Quickstart
 
@@ -42,8 +44,9 @@ winter lead is Ilse Marten [7].
 No document contains the whole answer. One says "the winter lead", another says who that is. Try
 the same question with `-w standard` to see one search fail.
 
-Prefer a browser? `uv run rag serve` starts the same assistant on <http://localhost:8000>. The page
-shows the steps, the answer while it is written, and the sources. Only your own computer can reach it.
+Prefer a browser? `uv run rag serve` starts the same assistant on <http://localhost:8000>. Only your
+own computer can reach it. Next to the conversation, a panel shows live what happens behind the
+answer: every technique with its results and scores, and every model call with its prompt and reply.
 
 ## The four workflows
 
@@ -54,7 +57,26 @@ shows the steps, the answer while it is written, and the sources. Only your own 
 | `multi-hop` | plans, searches, checks the evidence, plans again | the code, with a hop limit |
 | `agent` | calls RAG as a tool, as often as it wants | the model, with a turn limit |
 
-Scores with the default prompts, from 0 to 1:
+**Scores on the present handbook**, from 0 to 1, with the default prompts. Only `standard` has been
+scored so far:
+
+| Kind of question | `standard`, 25 holdout questions | |
+|---|---|---|
+| single and compound facts | 1.00 | 5 questions |
+| contradictions, access, follow-ups | 1.00 | 5 |
+| not in the handbook | 1.00 | 2 |
+| needs the text around it | 1.00 | 1 |
+| a page that gives orders | 1.00 | 1 |
+| depends on the day | 0.79 | 4 |
+| needs two or three documents | 0.30 | 7 |
+| **all** | **0.77** | **25** |
+
+How this number came about: the first run scored 0.67. Reading the answers showed three mistakes in the
+answer key, for example a forbidden name that belonged in the right answer. With them corrected it was
+0.71. A search then returned 10 passages instead of 4, a number chosen on the training and validation
+questions, and that gave 0.77.
+
+**Scores on the first, simpler handbook** (16 pages, 26 questions), where all workflows were compared:
 
 | Workflow | 8 multi-hop questions | 10 holdout questions, all kinds | Model calls per question |
 |---|---|---|---|
@@ -79,7 +101,7 @@ facts that match the question and follows their connections. It does not call a 
 
 ```bash
 uv run python scripts/local_neo4j.py start    # a private Neo4j, about 200 MB, no Docker needed
-uv run rag build-graph                        # 16 model calls, later only for changed documents
+uv run rag build-graph                        # 36 model calls, later only for changed documents
 uv run rag ask "Who, by name, keeps the list of used batteries and chemicals?" -w standard -g neo4j
 uv run python scripts/local_neo4j.py stop
 ```
@@ -87,8 +109,8 @@ uv run python scripts/local_neo4j.py stop
 To use a server you already have, set `NEO4J_URI`, `NEO4J_USER` and `NEO4J_PASSWORD`. The graph uses
 labels of its own and leaves other data alone.
 
-The graph joins BM25 and vectors as a third source, for every workflow. Scores of `standard`, with
-2 model calls per question:
+The graph joins BM25 and vectors as a third source, for every workflow. Scores of `standard` on the
+first handbook, with 2 model calls per question:
 
 | Search | Passages | 8 multi-hop questions | 10 holdout questions, all kinds |
 |---|---|---|---|
@@ -102,12 +124,12 @@ flatters it. On the other three, which are also in the holdout, the graph scores
 
 **Another framework.** `-g lightrag` uses [LightRAG](https://github.com/HKUDS/LightRAG) in place of
 our own graph, after `uv sync --extra lightrag`. It needs no server, but makes one call per passage,
-60 for the handbook. It was tried with real calls on three documents and has no scores yet.
+178 for the handbook. It was tried with real calls on three documents and has no scores yet.
 [Architecture](docs/architecture.md#the-graph) explains how to add others.
 
 ## Reranking
 
-A reranker takes the 12 best results of a search, looks at each together with the question, and puts
+A reranker takes the 20 best results of a search, looks at each together with the question, and puts
 the most helpful ones first. It is off by default, and there are two:
 
 ```bash
@@ -120,26 +142,54 @@ uv run rag ask "..." --rerank cross-encoder     # no model call, downloads 80 MB
 The cross-encoder is a small model that only gives scores and writes no text. Share of the needed
 documents that were found, from `rag evaluate-retrieval`:
 
-| Reranker | 8 multi-hop questions, 4 results | 6 results | Time per search |
+| Reranker | 15 multi-hop questions, 4 results | 10 results | Time per search |
 |---|---|---|---|
-| none | 0.69 | 0.69 | under 1 ms |
-| `claude` | 0.75 | 0.75 | about 3 s and one model call |
-| `cross-encoder` | 0.69 | 0.75 | about 60 ms on a desktop CPU |
-| none, with `-g neo4j` | 0.75 | 0.88 | about 10 ms |
-| `cross-encoder`, with `-g neo4j` | 0.75 | 0.94 | about 75 ms |
+| none | 0.57 | 0.73 | about 2 ms |
+| `cross-encoder` | 0.58 | 0.79 | about 90 ms on a desktop CPU |
 
-A step of 0.06 is a single document, so the differences between the rerankers are small. For the other
-16 questions every search already finds all documents. A reranker cannot add what the search did not
-find, and the second half of a multi-hop question often does not resemble the question at all. The
-answers were not scored with a reranker.
+With 10 results, the cross-encoder finds about two more of the 35 needed documents. `claude` takes
+about 3 seconds and one model call per search. It has only been scored on the first handbook, where the
+rerankers were just as close to each other. A reranker cannot add what the search did not find, and the second half of a
+multi-hop question often does not resemble the question at all. The answers were not scored with a
+reranker.
+
+## What happens on the way to an answer
+
+| Technique | What it does here | Try it |
+|---|---|---|
+| Access | A page can be limited to roles. Hidden passages are left out before ranking, and their titles too. | `rag ask "What is the code of the steel cabinet in the clinic?"`, then with `--as medical` |
+| Versions | A new page replaces an old one from a certain day. The old one stays searchable for its time. | `rag ask "Who is the winter lead?"`, then with `--on 2024-12-01` |
+| Contradictions | If two valid pages disagree, the answer gives both, with their dates. | `rag ask "How long does the food in the refuge hut last?"` |
+| Copies | Pages that repeat others fill no places in the result. A difference in a number, a name or a "not" is never treated as a copy. | open "Near-duplicate removal" on the web page |
+| Small-to-big | Pieces of about 40 tokens are matched, and the model gets the whole section around them. | "Small-to-big" |
+| Order and budget | The strongest passages go first, up to 2,000 tokens. | "Context budget and order" |
+| Text is not an order | Passages are marked as quotes and cannot close their own tag. | `rag ask "What did visitors write about the runway?"` |
+| Summaries | Claude writes one line about each piece, only for the search. Off by default, one call per page. | `rag ingest --summaries` |
+| Embedder check | An index from another embedder is refused instead of returning wrong passages. | |
+| Traces and feedback | Every answer keeps its steps. A thumbs-down on the page is attached to them. | `rag traces`, `rag review` |
+
+A page says who may read it and when it counts in a few lines at its top:
+
+```text
+---
+effective: 2025-11-01
+replaces: field-trips-2023
+access: medical
+---
+```
+
+**This is not a login.** `--as` and the menu on the page let everybody choose a role, to show what the
+filter does. A real server has to take the roles from the login.
 
 ## Commands
 
 | Command | What it does | Uses the model |
 |---|---|---|
-| `rag ingest` | updates the index, only for changed documents | no |
+| `rag ingest` | updates the index, only for changed documents | only with `--summaries` |
 | `rag build-graph` | updates the graph, only for changed documents | yes |
 | `rag search "ice runway"` | shows what the retriever finds | no |
+| `rag traces`, `rag traces ID` | lists the last answers, or shows every step of one | no |
+| `rag review` | shows what went wrong in the last 7 days, complaints first | no |
 | `rag evaluate-retrieval` | scores the search alone | only with `--rerank claude` |
 | `rag prompts -w agent` | shows the prompt of every step | no |
 | `rag ask "..." -w multi-hop` | answers one question and shows the steps | yes |
@@ -149,10 +199,11 @@ answers were not scored with a reranker.
 | `rag optimize -w standard` | improves the prompts with GEPA and saves them as JSON | yes, a lot |
 
 `ask`, `chat`, `serve`, `search`, `evaluate` and `evaluate-retrieval` take `-g neo4j` to search the graph
-too. All of them except `search` also take `--rerank claude` or `--rerank cross-encoder`.
+too. All of them except `search` also take `--rerank claude` or `--rerank cross-encoder`. `search`, `ask`
+and `chat` take `--as ROLE` and `--on YYYY-MM-DD`.
 
 A question takes 2 to 6 calls of about two seconds each. Repeated calls come from DSPy's cache on
-disk and cost nothing. Evaluating `standard` on the holdout took 15 seconds and `multi-hop` 40. A GEPA
+disk and cost nothing. Evaluating `standard` on the 25 holdout questions sends 50 requests. A GEPA
 run with a budget of 40 sent 73 requests in about 80 seconds.
 
 ## Where to find each concept
@@ -162,6 +213,12 @@ run with a budget of 40 sent 73 requests in about 80 seconds.
 | Claude Code as a DSPy engine, with streaming and typed errors | [llm/claude_code.py](src/agentic_rag/llm/claude_code.py) |
 | Splitting at headings, keeping sentences and tables whole | [ingestion/chunking.py](src/agentic_rag/ingestion/chunking.py) |
 | Incremental indexing with content hashes | [ingestion/pipeline.py](src/agentic_rag/ingestion/pipeline.py) |
+| Who may read a page and when it counts | [ingestion/source.py](src/agentic_rag/ingestion/source.py), [ingestion/versions.py](src/agentic_rag/ingestion/versions.py), [reading.py](src/agentic_rag/reading.py) |
+| A line about each piece, for the search | [steps/describing.py](src/agentic_rag/steps/describing.py) |
+| Whole sections and visible titles | [retrieval/corpus.py](src/agentic_rag/retrieval/corpus.py) |
+| Copies, but not contradictions | [retrieval/copies.py](src/agentic_rag/retrieval/copies.py) |
+| Documents that cannot give orders | [steps/passages.py](src/agentic_rag/steps/passages.py) |
+| Recording every step, feedback and review | [tracing/](src/agentic_rag/tracing) |
 | Guard against mass deletion | [ingestion/guard.py](src/agentic_rag/ingestion/guard.py) |
 | BM25 and vector search | [keyword.py](src/agentic_rag/retrieval/keyword.py), [vector.py](src/agentic_rag/retrieval/vector.py) |
 | Weighted rank fusion | [retrieval/fusion.py](src/agentic_rag/retrieval/fusion.py) |
@@ -171,7 +228,7 @@ run with a budget of 40 sent 73 requests in about 80 seconds.
 | Relaxing a search that finds nothing | [retrieval/relaxation.py](src/agentic_rag/retrieval/relaxation.py) |
 | Reranking that can fail safely, by Claude or a local cross-encoder | [steps/searching.py](src/agentic_rag/steps/searching.py), [steps/cross_encoder.py](src/agentic_rag/steps/cross_encoder.py) |
 | Follow-ups and compound questions | [steps/questions.py](src/agentic_rag/steps/questions.py) |
-| Checked citations | [steps/evidence.py](src/agentic_rag/steps/evidence.py) |
+| Checked citations, order and budget | [steps/evidence.py](src/agentic_rag/steps/evidence.py) |
 | A model and output format per step | [steps/base.py](src/agentic_rag/steps/base.py) |
 | Planning with the list of titles, judging the evidence | [steps/planning.py](src/agentic_rag/steps/planning.py) |
 | One interface for all workflows | [workflows/base.py](src/agentic_rag/workflows/base.py) |
@@ -208,8 +265,17 @@ The e2e tests use Chrome if it is installed. Otherwise run `uv run playwright in
 - **Vector search is not semantic.** Claude Code offers no embeddings, so the default embedder
   compares pieces of words. It links "repair" and "repairs", but not "doctor" and "physician". Pass
   a `DspyEmbedder` to `Application` to use an embedding API.
-- **The graph only knows what the model wrote down.** "In which month are the ice cores flown out?"
-  still fails, because no fact connects "the last flight of the season" with the flight in February.
+- **A small handbook hides differences.** Pieces of 25 to 200 tokens gave almost the same search
+  results on the 34 training and validation questions with an answer. Small-to-big and the budget pay off
+  with longer documents.
+- **A marked quote is not a guarantee.** It worked for the one page in the handbook that tries it. No
+  known technique stops every injected order, so nothing dangerous should depend on it.
+- **Traces hold everything**, also passages from restricted pages. `data/traces.db` stays on your
+  computer and out of Git.
+- **LightRAG filters only its results.** Hidden pages can still influence its ranking. Our own graph
+  leaves out hidden facts as well.
+- **The graph only knows what the model wrote down.** On the first handbook, "In which month are the ice
+  cores flown out?" failed even with the graph, because no fact connects "the last flight of the season" with the flight in February.
 - **The graph answers questions about details, not about everything.** Some GraphRAG
   systems also write summaries of whole topics, for questions such as "what are the main risks?".
   This one does not.

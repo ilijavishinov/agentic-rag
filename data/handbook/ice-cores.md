@@ -13,3 +13,5 @@ Bagged cores go to Cold Store C on the day they are drilled. Never leave a core 
 ## Shipping
 
 Cores leave the station with the last flight of the season. Each crate carries two temperature loggers.
+
+The crates are packed on the morning of the flight and never earlier. Put one logger at the bottom and one under the lid, and write both serial numbers on the delivery note.

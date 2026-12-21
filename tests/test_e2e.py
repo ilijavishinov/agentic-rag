@@ -72,7 +72,7 @@ def project(tmp_path_factory: pytest.TempPathFactory, real_claude: bool) -> Proj
         environment["PATH"] = f"{program.parent}{os.pathsep}{environment['PATH']}"
     project = Project(folder, environment)
     ingest = project.run("ingest")
-    assert "16 added" in ingest.stdout, ingest.stderr
+    assert "36 added" in ingest.stdout, ingest.stderr
     return project
 
 
@@ -182,11 +182,81 @@ def test_a_follow_up_uses_the_conversation_until_it_is_reset(page: Page) -> None
 
 def test_an_example_can_be_clicked_and_the_answer_stays_in_view(page: Page) -> None:
     page.set_viewport_size({"width": 390, "height": 420})
-    page.get_by_role("button", name="How thick must the ice runway be?").click()
+    page.get_by_role("button", name=TWO_HOPS).click()
     exchange = page.locator("article").last
     finished(exchange)
     expect(page.get_by_text("for example")).to_be_hidden()
     expect(exchange.locator(".sources li").last).to_be_in_viewport()
+
+
+def test_the_panel_shows_every_technique_and_model_call(page: Page) -> None:
+    finished(ask(page, TWO_HOPS))
+    panel = page.get_by_label("How the answer was made")
+    for name in (
+        "Conversational rewriting",
+        "Query planning",
+        "Access and date filter",
+        "BM25 keyword search",
+        "Vector search",
+        "Rank fusion",
+        "Evidence check",
+        "Context budget and order",
+        "Answer generation",
+        "Citation check",
+        "Model call",
+    ):
+        expect(panel.get_by_text(name, exact=True).first).to_be_visible()
+    expect(panel.locator(".running")).to_have_count(0)
+    expect(panel.locator("h3 + p")).to_contain_text("model calls")
+    # A click opens the details: what the technique is for, and what went in and came out.
+    call = panel.locator(".stage", has_text="Model call").last
+    call.locator("summary").first.click()
+    expect(call).to_contain_text("One request to Claude")
+    expect(call.locator("pre").first).to_contain_text("engine block")
+
+
+def test_a_contradiction_is_pointed_out(page: Page) -> None:
+    exchange = ask(page, "For how many days does the food in the refuge hut last?", "standard")
+    finished(exchange)
+    expect(exchange.locator(".note")).to_contain_text("The sources disagree")
+    expect(exchange.locator(".sources")).to_contain_text("Emergency Levels > Red")
+    expect(exchange.locator(".sources")).to_contain_text("Refuge Hut > Supplies")
+
+
+def test_the_panel_can_go_back_to_an_earlier_answer(page: Page) -> None:
+    first = ask(page, "How thick must the ice runway be?", "standard")
+    finished(first)
+    finished(ask(page, "Is the runway thick enough?", "standard"))
+    title = page.locator("#trace h3")
+    expect(title).to_have_text("Is the runway thick enough?")
+    page.locator("article").first.get_by_role("button", name="Show the steps").click()
+    expect(title).to_have_text("How thick must the ice runway be?")
+
+
+def test_the_reader_decides_which_passages_are_searched(page: Page) -> None:
+    question = "What is the code of the steel cabinet in the clinic?"
+    finished(ask(page, question, "standard"))
+    panel = page.locator("#trace")
+    expect(panel).not_to_contain_text("Medicine Cabinet")
+    page.get_by_label("Asking as").select_option("medical")
+    expect(page.get_by_text("Now asking as medical")).to_be_visible()
+    finished(ask(page, question, "standard"))
+    expect(panel).to_contain_text("Medicine Cabinet > Opening the cabinet")
+
+
+def test_a_complaint_reaches_the_review(page: Page, project: Project) -> None:
+    exchange = ask(page, "How thick must the ice runway be?", "standard")
+    finished(exchange)
+    exchange.get_by_role("button", name="Not helpful").click()
+    exchange.get_by_label("What was wrong?").fill("I wanted the thickness in feet")
+    exchange.get_by_label("What was wrong?").press("Enter")
+    expect(exchange.get_by_role("status")).to_have_text("Saved")
+    for _ in range(50):
+        review = project.run("review").stdout
+        if "thickness in feet" in review:
+            break
+        time.sleep(0.1)
+    assert "I wanted the thickness in feet" in review
 
 
 def test_the_command_line_answers_too(project: Project) -> None:

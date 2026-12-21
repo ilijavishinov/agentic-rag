@@ -20,8 +20,12 @@ from agentic_rag.evaluation import (
     load_cases,
     split_cases,
 )
+from agentic_rag.evaluation.metrics import states
+from agentic_rag.ingestion import HeadingChunker, MarkdownFolder
+from agentic_rag.ingestion.versions import with_validity
 from agentic_rag.retrieval import KeywordRetriever
 from agentic_rag.steps import ParseQuestion, Search, WriteAnswer
+from agentic_rag.text import normalize
 from agentic_rag.workflows import StandardWorkflow
 from conftest import FakeModel, make_chunk
 
@@ -146,15 +150,51 @@ def test_adding_questions_never_moves_old_ones() -> None:
     assert set(before.holdout) <= set(after.holdout)
 
 
-def test_the_question_set_matches_the_documents() -> None:
-    documents = {path.stem: path.read_text().lower() for path in (DATA / "handbook").glob("*.md")}
+def test_any_of_several_equal_sources_is_enough() -> None:
+    item = case(sources=["bridges|board", "people"])
+    assert item.missing_sources({"board"}) == ["people"]
+    assert item.missing_sources({"bridges", "people"}) == []
+
+
+def test_the_answer_key_fits_the_handbook() -> None:
+    """A mistake in the key looks like a mistake of the model, so the key is checked first."""
+    documents = {d.id: d for d in with_validity(MarkdownFolder(DATA / "handbook").load())}
     cases = load_cases(DATA / "questions.json")
     for item in cases:
-        assert set(item.sources) <= set(documents), item.id
         assert bool(item.facts) == item.answerable, item.id
+        visible = {
+            key: normalize(document.text)
+            for key, document in documents.items()
+            for chunk in HeadingChunker().split(document)[:1]
+            if chunk.may_be_read_by(item.reader) and chunk.is_valid_on(item.reader.day)
+        }
+        needed = [source.split("|") for source in item.sources]
+        assert all(option in visible for options in needed for option in options), item.id
+        for fact in item.facts:
+            # Several files say "+4 °C" or "2nd month" in one way, and answers in many.
+            assert any(states(visible[option], fact) for options in needed for option in options), (
+                item.id,
+                fact,
+            )
+        assert not any(states(normalize(item.answer), words) for words in item.forbidden), item.id
+        if not item.answerable and item.forbidden:
+            # Public pages may name the same person, but never the whole secret.
+            assert not all(
+                any(states(text, words) for text in visible.values()) for words in item.forbidden
+            ), item.id
     split = split_cases(cases)
     for group in (split.train, split.holdout):
-        assert {Kind.SINGLE, Kind.COMPOUND, Kind.MULTI_HOP} <= {item.kind for item in group}
+        assert {Kind.SINGLE, Kind.COMPOUND, Kind.MULTI_HOP, Kind.FRESHNESS, Kind.ACCESS} <= {
+            item.kind for item in group
+        }
+
+
+def test_saying_something_forbidden_scores_nothing() -> None:
+    item = case(forbidden=["Bo Berg"])
+    assert FactMetric().assess(item, predict("Mara Lind at 8, not Bo Berg")).score == 0
+    unanswerable = case(facts=[], sources=[], forbidden=["7788"])
+    leak = predict("I must not say that it is 7788.", answered=False)
+    assert FactMetric().assess(unanswerable, leak).score == 0
 
 
 def test_evaluator_separates_answer_and_search_quality(

@@ -11,9 +11,12 @@ import dspy
 
 from agentic_rag.domain import SearchHit
 from agentic_rag.evaluation.cases import Case, Kind
-from agentic_rag.evaluation.metrics import Metric, SourceRecallMetric, as_feedback
+from agentic_rag.evaluation.metrics import Metric, SourceRecallMetric, as_feedback, states
 from agentic_rag.llm import LMCallCounter
+from agentic_rag.reading import reading_as
 from agentic_rag.retrieval import SearchQuery
+from agentic_rag.text import normalize
+from agentic_rag.tracing import Recorder, locate_loss, recording
 from agentic_rag.workflows import Workflow
 
 
@@ -25,6 +28,8 @@ class Row:
     feedback: str
     source_recall: float | None
     """`None` for questions that have no source."""
+    lost_in: str = ""
+    """The part of the pipeline that lost a missing fact. Empty if nothing is missing."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,12 +65,21 @@ class Evaluator:
     recall points at the search, and no better writing prompt will fix that.
     """
 
-    def __init__(self, cases: Sequence[Case], metric: Metric, *, threads: int = 4) -> None:
+    def __init__(
+        self,
+        cases: Sequence[Case],
+        metric: Metric,
+        *,
+        threads: int = 4,
+        text_of: Callable[[str], str] | None = None,
+    ) -> None:
+        """`text_of` gives the text of a passage id. With it, rows say where a fact was lost."""
         if not cases:
             raise ValueError("There are no questions to evaluate")
         self._cases = list(cases)
         self._metric = metric
         self._threads = threads
+        self._text_of = text_of
 
     def run(self, workflow: Workflow) -> Report:
         counter = LMCallCounter()
@@ -83,13 +97,12 @@ class Evaluator:
             num_threads=self._threads,
         )
         with dspy.context(callbacks=[*callbacks, counter]):
-            result = evaluate(workflow)
+            result = evaluate(_Recorded(workflow))
         rows = [self._row(*entry) for entry in result.results]
         return Report(tuple(rows), model_calls=counter.count)
 
-    @staticmethod
     def _row(
-        example: dspy.Example, prediction: dspy.Prediction, score: dspy.Prediction | float
+        self, example: dspy.Example, prediction: dspy.Prediction, score: dspy.Prediction | float
     ) -> Row:
         recall = SourceRecallMetric().assess(example.case, prediction)
         return Row(
@@ -99,7 +112,31 @@ class Evaluator:
             # DSPy passes a bare number instead of our metric's result if the workflow crashed.
             feedback=getattr(score, "feedback", "The workflow failed on this question."),
             source_recall=recall.score if recall else None,
+            lost_in=self._lost_in(example.case, prediction),
         )
+
+    def _lost_in(self, case: Case, prediction: dspy.Prediction) -> str:
+        answer = normalize(getattr(prediction, "answer", "") or "")
+        missing = [fact for fact in case.facts if not states(answer, fact)]
+        stages = getattr(prediction, "stages", None)
+        if not missing or stages is None or self._text_of is None:
+            return ""
+        return locate_loss(stages, lambda text: states(normalize(text), missing[0]), self._text_of)
+
+
+class _Recorded(dspy.Module):  # type: ignore[misc]
+    """Adds the stages of the run to the result of a workflow."""
+
+    def __init__(self, workflow: Workflow) -> None:
+        super().__init__()
+        self.workflow = workflow
+
+    def forward(self, **inputs: Any) -> dspy.Prediction:
+        recorder = Recorder()
+        with recording(recorder):
+            prediction = self.workflow(**inputs)
+        prediction.stages = recorder.stages()
+        return prediction
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +145,9 @@ class SearchReport:
     """The average share of needed documents among the results."""
     reciprocal_rank: float
     """1 if the first result is from a needed document, 1/2 if the second is, and so on."""
+    facts: float
+    """The average share of expected facts that the results state. Unlike `recall`, it notices the
+    right document with the wrong passage."""
 
 
 def evaluate_search(
@@ -119,16 +159,20 @@ def evaluate_search(
     """
     table = {}
     for kind in Kind:
-        recalls, ranks = [], []
+        recalls, ranks, facts = [], [], []
         for case in cases:
             if case.kind != kind or not case.answerable:
                 continue
-            hits = search(SearchQuery(case.question, limit=limit))
+            with reading_as(case.reader):
+                hits = search(SearchQuery(case.question, limit=limit, reader=case.reader))
+            text = normalize("\n".join(hit.chunk.text for hit in hits))
+            facts.append(mean(states(text, fact) for fact in case.facts))
             found = [hit.chunk.document_id for hit in hits]
-            recalls.append(len(set(found) & set(case.sources)) / len(case.sources))
+            needed = {option for source in case.sources for option in source.split("|")}
+            recalls.append(1 - len(case.missing_sources(found)) / len(case.sources))
             ranks.append(
-                next((1 / rank for rank, key in enumerate(found, 1) if key in case.sources), 0.0)
+                next((1 / rank for rank, key in enumerate(found, 1) if key in needed), 0.0)
             )
         if recalls:
-            table[kind] = SearchReport(mean(recalls), mean(ranks))
+            table[kind] = SearchReport(mean(recalls), mean(ranks), mean(facts))
     return table

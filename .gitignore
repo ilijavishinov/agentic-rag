@@ -13,6 +13,9 @@ dist/
 # Built by `rag ingest`
 data/index.db
 
+# Questions, answers and whole prompts, also from restricted documents
+data/traces.db
+
 # Downloaded by `--rerank cross-encoder`
 data/models/
 

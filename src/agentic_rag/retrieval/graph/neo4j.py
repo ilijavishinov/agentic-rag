@@ -28,6 +28,7 @@ from agentic_rag.retrieval.base import SearchQuery
 from agentic_rag.retrieval.graph.base import GraphIndex, GraphUnavailableError
 from agentic_rag.retrieval.graph.ranking import rank_by_links
 from agentic_rag.text import tokenize
+from agentic_rag.tracing import note
 
 # The labels start with `Rag`, so that this project never touches other data in the same database.
 _SCHEMA = (
@@ -51,6 +52,7 @@ _REMOVE_UNMENTIONED = "MATCH (e:RagEntity) WHERE NOT (e)<-[:MENTIONS]-() DETACH 
 
 _ADD_DOCUMENT = """
 CREATE (d:RagDocument {id: $id, fingerprint: $fingerprint})
+SET d += $rules
 WITH d UNWIND $chunks AS chunk
 CREATE (c:RagChunk)-[:PART_OF]->(d) SET c = chunk
 """
@@ -64,15 +66,21 @@ MERGE (c)-[:MENTIONS]->(o)
 CREATE (s)-[:RELATED {name: fact.relation, text: fact.text, document_id: $id}]->(o)
 """
 
-_FIND_FACTS = """
-CALL db.index.fulltext.queryRelationships('rag_fact', $words, {limit: $limit})
+# Facts from documents that the reader may not see must not even lead the way.
+_VISIBLE = """(size(d.access) = 0 OR any(role IN d.access WHERE role IN $roles))
+  AND d.valid_from <= $day AND (d.valid_until = '' OR $day < d.valid_until)"""
+_FIND_FACTS = f"""
+CALL db.index.fulltext.queryRelationships('rag_fact', $words, {{limit: 20 * $limit}})
 YIELD relationship, score
+MATCH (d:RagDocument {{id: relationship.document_id}}) WHERE {_VISIBLE}
+WITH relationship, score ORDER BY score DESC LIMIT $limit
 UNWIND [startNode(relationship), endNode(relationship)] AS thing
-WITH thing, max(score) AS best
-RETURN thing.key AS key, best / COUNT { (thing)<-[:MENTIONS]-() } AS score
+WITH thing, max(score) AS best, collect(DISTINCT relationship.text) AS facts
+RETURN thing.key AS key, best / COUNT {{ (thing)<-[:MENTIONS]-() }} AS score, facts
 """
-_FOLLOW_LINKS = """
-MATCH (a:RagEntity)-[:RELATED]-(b:RagEntity) WHERE a.key IN $keys
+_FOLLOW_LINKS = f"""
+MATCH (a:RagEntity)-[r:RELATED]-(b:RagEntity) WHERE a.key IN $keys
+MATCH (d:RagDocument {{id: r.document_id}}) WHERE {_VISIBLE}
 RETURN DISTINCT a.key AS a, b.key AS b LIMIT $limit
 """
 # The first result is the thing itself, so its score shows what a perfect match would get.
@@ -148,7 +156,7 @@ class Neo4jGraph(GraphIndex):
 
     @property
     def version(self) -> str:
-        return f"neo4j-2|{self._extract_facts.version}"
+        return f"neo4j-3|{self._extract_facts.version}"
 
     def fingerprints(self) -> dict[str, str]:
         rows = self._read("MATCH (d:RagDocument) RETURN d.id AS id, d.fingerprint AS fingerprint")
@@ -164,9 +172,15 @@ class Neo4jGraph(GraphIndex):
 
         def write(transaction: ManagedTransaction) -> None:
             _remove(transaction, [document_id])
-            properties = [_chunk_row(chunk) for chunk in chunks]
+            properties = [chunk.to_row() | {"context": ""} for chunk in chunks]
+            names = ("access", "valid_from", "valid_until")
+            rules = {name: properties[0][name] for name in names} if properties else {}
             transaction.run(
-                _ADD_DOCUMENT, id=document_id, fingerprint=fingerprint, chunks=properties
+                _ADD_DOCUMENT,
+                id=document_id,
+                fingerprint=fingerprint,
+                chunks=properties,
+                rules=rules,
             )
             transaction.run(_ADD_FACTS, id=document_id, facts=rows)
             transaction.run(_REMOVE_UNMENTIONED)
@@ -185,14 +199,17 @@ class Neo4jGraph(GraphIndex):
         words = _search_text(query.text)
         if not words:
             return []
-        found = self._read(_FIND_FACTS, words=words, limit=self._seeds)
+        reader = {"roles": sorted(query.reader.roles), "day": query.reader.day.isoformat()}
+        found = self._read(_FIND_FACTS, words=words, limit=self._seeds, **reader)
         seeds = {row["key"]: row["score"] for row in found}
-        links = self._links_around(seeds)
+        links = self._links_around(seeds, reader)
+        facts = sorted({fact for row in found for fact in row["facts"]})
+        note(facts=facts, connections=len(links))
         things = {*seeds, *(key for link in links for key in link)}
 
         chunks: dict[str, Chunk] = {}
         for row in self._read(_FIND_MENTIONS, keys=sorted(things)):
-            chunk = Chunk(**row["chunk"])
+            chunk = Chunk.from_row(row["chunk"])
             chunks[chunk.id] = chunk
             # The space keeps a chunk id from being mistaken for the name of a thing.
             links.update((f" {chunk.id}", key) for key in row["keys"])
@@ -208,14 +225,16 @@ class Neo4jGraph(GraphIndex):
         if self._connected is not None:
             self._connected.close()
 
-    def _links_around(self, seeds: dict[str, float]) -> set[tuple[str, str]]:
+    def _links_around(
+        self, seeds: dict[str, float], reader: dict[str, Any]
+    ) -> set[tuple[str, str]]:
         links: set[tuple[str, str]] = set()
         known, border = set(seeds), set(seeds)
         for _ in range(self._hops):
             if not border:
                 break
             keys = sorted(border)
-            rows = self._read(_FOLLOW_LINKS, keys=keys, limit=self._max_links)
+            rows = self._read(_FOLLOW_LINKS, keys=keys, limit=self._max_links, **reader)
             # Documents do not always use the same name: "Amber" and "the Amber procedure".
             names = [{"key": key, "words": words} for key in keys if (words := _search_text(key))]
             rows += self._read(
@@ -279,16 +298,6 @@ def _explained(settings: Neo4jSettings) -> Iterator[None]:
 def _remove(transaction: ManagedTransaction, document_ids: list[str]) -> None:
     transaction.run(_REMOVE_FACTS, ids=document_ids)
     transaction.run(_REMOVE_DOCUMENTS, ids=document_ids)
-
-
-def _chunk_row(chunk: Chunk) -> dict[str, str]:
-    return {
-        "id": chunk.id,
-        "document_id": chunk.document_id,
-        "title": chunk.title,
-        "section": chunk.section,
-        "text": chunk.text,
-    }
 
 
 def _fact_row(fact: Fact) -> dict[str, str]:

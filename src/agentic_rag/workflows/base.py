@@ -12,9 +12,17 @@ from typing import Any
 
 import dspy
 
-from agentic_rag.domain import Turn
-from agentic_rag.steps import Evidence, ParsedQuestion, ParseQuestion, WriteAnswer
+from agentic_rag.domain import Reader, Turn
+from agentic_rag.reading import reading_as
+from agentic_rag.steps import (
+    Evidence,
+    ParsedQuestion,
+    ParseQuestion,
+    WriteAnswer,
+    disagreement,
+)
 from agentic_rag.steps.evidence import resolve_citations
+from agentic_rag.tracing import Technique, stage
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +31,7 @@ class Draft:
 
     text: str
     answered: bool
+    disagreement: str = ""
 
 
 class Workflow(dspy.Module):  # type: ignore[misc]
@@ -33,18 +42,33 @@ class Workflow(dspy.Module):  # type: ignore[misc]
     same fields, so evaluation and optimization work for every workflow.
     """
 
-    def __init__(self, parse_question: ParseQuestion) -> None:
+    def __init__(self, parse_question: ParseQuestion, *, context_tokens: int = 1500) -> None:
+        """`context_tokens` limits the passages in one prompt."""
         super().__init__()
         self.parse_question = parse_question
+        self._context_tokens = context_tokens
 
-    def forward(self, question: str, history: Sequence[Turn] = ()) -> dspy.Prediction:
-        parsed = self.parse_question(question=question, history=history)
-        evidence = Evidence()
-        draft = self.run(parsed, evidence)
-        text, citations, rejected = resolve_citations(draft.text, evidence.chunks)
+    def forward(
+        self, question: str, history: Sequence[Turn] = (), reader: Reader | None = None
+    ) -> dspy.Prediction:
+        """Without a `reader`, only public passages that count today are found."""
+        with reading_as(reader or Reader()):
+            parsed = self.parse_question(question=question, history=history)
+            evidence = Evidence(self._context_tokens)
+            draft = self.run(parsed, evidence)
+        with stage(Technique.CITATIONS) as this:
+            text, citations, rejected = resolve_citations(draft.text, evidence.chunks)
+            this.note(
+                f"{len(citations)} sources cited, {len(rejected)} invalid numbers removed",
+                cited=[
+                    {"number": c.marker, "id": c.chunk_id, "source": c.source} for c in citations
+                ],
+                removed=list(rejected),
+            )
         return dspy.Prediction(
             answer=text,
             answered=draft.answered,
+            disagreement=draft.disagreement,
             citations=citations,
             rejected_markers=rejected,
             passages=evidence.chunks,
@@ -77,14 +101,20 @@ class Workflow(dspy.Module):  # type: ignore[misc]
 class EvidenceWorkflow(Workflow):
     """A workflow that first gathers all passages and then writes the answer once."""
 
-    def __init__(self, parse_question: ParseQuestion, write_answer: WriteAnswer) -> None:
-        super().__init__(parse_question)
+    def __init__(
+        self,
+        parse_question: ParseQuestion,
+        write_answer: WriteAnswer,
+        *,
+        context_tokens: int = 1500,
+    ) -> None:
+        super().__init__(parse_question, context_tokens=context_tokens)
         self.write_answer = write_answer
 
     def run(self, question: ParsedQuestion, evidence: Evidence) -> Draft:
         self.gather(question, evidence)
-        result = self.write_answer(question=question.text, passages=evidence.render())
-        return Draft(text=result.answer, answered=result.answered)
+        result = self.write_answer(question=question.text, passages=evidence.for_answer())
+        return Draft(result.answer, result.answered, disagreement(result))
 
     def gather(self, question: ParsedQuestion, evidence: Evidence) -> None:
         """Fill `evidence` with the passages the answer needs."""

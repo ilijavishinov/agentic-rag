@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import socket
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -16,11 +17,11 @@ from neo4j import Driver, GraphDatabase
 from typer.testing import CliRunner
 
 from agentic_rag.cli import app
-from agentic_rag.domain import Chunk, Fact
+from agentic_rag.domain import Chunk, Fact, Reader
 from agentic_rag.retrieval import SearchQuery
 from agentic_rag.retrieval.graph import GraphUnavailableError, Neo4jGraph, Neo4jSettings
 from conftest import FakeModel, make_chunk
-from graph_contract import BRIDGE, PATTERNS, GraphIndexContract, fill, found
+from graph_contract import BRIDGE, MASTER, PATTERNS, GraphIndexContract, fill, found
 from local_neo4j import PASSWORD, Server
 
 pytestmark = pytest.mark.neo4j
@@ -105,6 +106,17 @@ def test_similar_names_are_connected(graph: Neo4jGraph) -> None:
     assert set(found(graph, "What happens after silence?")) == {start, end}
 
 
+def test_hidden_facts_do_not_lead_the_way(graph: Neo4jGraph) -> None:
+    """Hiding passages is not enough: a secret link would still connect two public ones."""
+    copper = make_chunk("metals", "The north bridge is made of copper.")
+    graph.replace("metals", "f", [copper])
+    graph.replace("bridges", "f", [replace(BRIDGE, access=("harbour",))])
+    graph.replace("people", "f", [MASTER])
+    question = "Is the north bridge made of copper?"
+    assert found(graph, question) == [copper]
+    assert MASTER in found(graph, question, reader=Reader(frozenset({"harbour"})))
+
+
 def test_a_failed_extraction_keeps_the_old_version(
     graph: Neo4jGraph, server: Neo4jSettings
 ) -> None:
@@ -184,10 +196,10 @@ def test_the_whole_way_from_the_handbook_to_an_answer(
     early = CliRunner().invoke(app, ["search", question, "-g", "neo4j"])
     assert early.exit_code == 1
     assert "build-graph" in early.output
-    assert "16 added" in run("build-graph")
-    assert len(fake.prompts_for("facts")) == 16
-    assert "16 unchanged" in run("build-graph")
-    assert len(fake.prompts_for("facts")) == 16
+    assert "36 added" in run("build-graph")
+    assert len(fake.prompts_for("facts")) == 36
+    assert "36 unchanged" in run("build-graph")
+    assert len(fake.prompts_for("facts")) == 36
 
     assert "Not stated." in run("ask", question, "-w", "standard")
     output = run("ask", question, "-w", "standard", "-g", "neo4j")

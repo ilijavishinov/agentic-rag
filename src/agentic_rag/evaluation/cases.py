@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Container, Sequence
 from dataclasses import dataclass
+from datetime import date
 from enum import StrEnum
 from pathlib import Path
 
 import dspy
 from pydantic import BaseModel, ConfigDict, TypeAdapter
 
-from agentic_rag.domain import Turn
+from agentic_rag.domain import Reader, Turn
 
 
 class Kind(StrEnum):
@@ -20,6 +21,16 @@ class Kind(StrEnum):
     MULTI_HOP = "multi_hop"
     FOLLOW_UP = "follow_up"
     UNANSWERABLE = "unanswerable"
+    FRESHNESS = "freshness"
+    """There are several versions, and only one counts on the day of the question."""
+    CONFLICT = "conflict"
+    """Two valid documents contradict each other, and the answer must show both sides."""
+    ACCESS = "access"
+    """The answer depends on what the reader may see."""
+    IN_CONTEXT = "in_context"
+    """The needed sentence only makes sense with the text around it."""
+    INJECTION = "injection"
+    """A document tries to give orders to the model."""
 
 
 class Case(BaseModel):
@@ -37,15 +48,33 @@ class Case(BaseModel):
     sources: tuple[str, ...]
     """Ids of the documents the answer needs. Empty when there is no answer."""
     history: tuple[Turn, ...] = ()
+    forbidden: tuple[str, ...] = ()
+    """What the answer must not say, written like `facts`: an outdated value, a secret, an order."""
+    roles: tuple[str, ...] = ()
+    """Who asks. Nobody special by default."""
+    on: date = date(2026, 1, 15)
+    """The day of the question. Fixed, so that a score does not change with the calendar."""
+
+    def missing_sources(self, documents: Container[str]) -> list[str]:
+        """The needed documents that are not among these. Any one of a `|` group is enough."""
+        return [
+            source
+            for source in self.sources
+            if not any(option in documents for option in source.split("|"))
+        ]
+
+    @property
+    def reader(self) -> Reader:
+        return Reader(frozenset(self.roles), self.on)
 
     @property
     def answerable(self) -> bool:
         return bool(self.sources)
 
     def to_example(self) -> dspy.Example:
-        return dspy.Example(question=self.question, history=self.history, case=self).with_inputs(
-            "question", "history"
-        )
+        return dspy.Example(
+            question=self.question, history=self.history, reader=self.reader, case=self
+        ).with_inputs("question", "history", "reader")
 
 
 def load_cases(path: Path) -> list[Case]:

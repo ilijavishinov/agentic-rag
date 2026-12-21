@@ -18,12 +18,16 @@ uv run --extra cross-encoder pytest -m cross_encoder     # the real model, 80 MB
 uv run ruff check . && uv run ruff format . && uv run mypy
 uv run rag ingest                    # needed once, and after changes in data/handbook
 uv run python scripts/local_neo4j.py start   # also stop and status, all in .neo4j/
-uv run rag build-graph               # real calls: 16 for Neo4j, about 60 with -g lightrag
+uv run rag build-graph               # real calls: 36 for Neo4j, about 180 with -g lightrag
 uv run rag ask "..." -g neo4j        # searches the graph too
 uv run rag ask "..." -w multi-hop    # standard | two-pass | multi-hop | agent
-uv run rag serve                     # web page on http://localhost:8000
+uv run rag serve                     # web page on http://localhost:8000, with a panel of all steps
+uv run rag ask "..." --as medical --on 2024-06-01        # another reader, another day
+uv run rag traces                    # last answers; `rag traces ID` shows every step
+uv run rag review                    # what went wrong in the last 7 days
+uv run rag ingest --summaries        # 36 real calls, remembered until --no-summaries
 uv run rag evaluate -w standard      # holdout questions by default
-uv run rag evaluate-retrieval --rerank cross-encoder     # free; `--rerank claude` makes 24 real calls
+uv run rag evaluate-retrieval --rerank cross-encoder     # free; `--rerank claude` makes 56 real calls
 ```
 
 ## Rules
@@ -53,6 +57,11 @@ uv run rag evaluate-retrieval --rerank cross-encoder     # free; `--rerank claud
 - A new reranker implements `Reranker`, gets a `RerankerName` and a case in `application.py`, and runs
   through the shared tests in `tests/test_reranking.py`. Only `steps/cross_encoder.py` may import
   `fastembed`, and only when it is chosen.
+- Every part that does something worth seeing reports it with `stage(Technique...)`. A new technique gets
+  an entry in `tracing/techniques.py` with an explanation for a reader who does not know it.
+- All searches go through `Search`, which adds the reader. A new retriever must call `query.allows(chunk)`.
+  Everything that shows titles or passages to a model takes them from `Corpus` or `Evidence`.
+- Document text reaches a prompt only through `steps/passages.py`.
 - GEPA is the only optimizer. A new metric subclasses `Metric`.
 - Docstrings say why, in plain words. Type hints everywhere, mypy must pass.
 
@@ -77,25 +86,33 @@ uv run rag evaluate-retrieval --rerank cross-encoder     # free; `--rerank claud
 - Do not turn every Neo4j error into `GraphUnavailableError`. It once hid a mistake in a query.
 - `Search` hides errors of a reranker on purpose. Check what a reranker needs when it is built, and use
   `strict=True` to score one. Otherwise the original order gets the score.
+- A reply without one of the output fields is rejected by DSPy and asked for again. Do not ask for an
+  empty field. Ask for a word such as "none", as `WriteAnswer` does for `disagreement`.
+- Low scores can be mistakes in the answer key. Read the answers before changing the code, and say so in
+  the README when the key was corrected after a score was seen.
+- `without_copies` must keep contradictions. Any difference in a number, a name or a "not" counts.
+- When the handbook grows, look at `results_per_search` again. With 4 results on 36 pages, the agent never
+  got to see the table of roles, which was found at place 8. `rag traces ID` showed it at once.
+- Tests must set `Settings.traces`, or they write into the traces of the owner.
+- The group of a question depends on its id. Check the groups before the first score, never after it.
 - Expected facts in `data/questions.json` match whole words. End one with `*` to accept other endings.
 - Source recall counts documents, not passages. It can be 1.0 while the needed passage is missing.
 
 ## Where things stand
 
-Default prompts: `standard` 0.28, `two-pass` 0.57, `multi-hop` 1.00 and `agent` 1.00 on the 8 multi-hop
-questions. One small GEPA run on `standard` moved the holdout (10 questions) from 0.76 to 0.83.
+The handbook grew from 16 to 36 pages and the questions from 26 to 65: old versions, contradictions,
+copies, restricted pages, a page with an injected order, and questions over three documents. On it, only
+`standard` has been scored: 0.77 on the 25 holdout questions, 0.30 on the 7 multi-hop ones among them.
+`two-pass`, `multi-hop`, `agent`, the graph and `--rerank claude` have scores from the first handbook
+only, and the README says so. Search alone on the 15 multi-hop questions, document recall with 4 and 10
+results: none 0.57 and 0.73, `cross-encoder` 0.58 and 0.79. One document is about 0.03.
 
-With `-g neo4j`, `standard` scores 0.79 on the 8 multi-hop questions (0.38 with as many passages and no
-graph) and 0.92 on the holdout (10 questions, 0.84 without). The settings of the graph were chosen on
-train and validation questions, which include 5 of those 8. LightRAG has no scores yet.
-
-Rerankers, document recall on the 8 multi-hop questions with 4 and 6 results: none 0.69 and 0.69,
-`claude` 0.75 and 0.75, `cross-encoder` 0.69 and 0.75. One document is 0.06, so this decides little.
+`prompts/standard-gepa.json` is from the first handbook and lacks the instruction about contradictions.
 
 Open ends, most useful first:
 
-1. The question set is too small and too easy for `multi-hop` and `agent`. Add questions that need
-   three hops, questions with conflicting or outdated passages, and more unanswerable ones.
-2. Passage-level recall, so that search problems inside the right document become visible.
-3. Semantic embeddings through an API (`DspyEmbedder` is ready), compared with the default.
-4. Answers with a reranker (`rag evaluate --rerank ...`). Only the search has been scored with one.
+1. Score `multi-hop` and `agent` on the holdout (about 150 calls each, ask first) and rebuild the graph
+   (36 calls).
+2. A new GEPA run (ask first). Then replace the old prompt file.
+3. Score `rag ingest --summaries` against plain chunks with `rag evaluate-retrieval` (36 calls, once).
+4. Semantic embeddings through an API (`DspyEmbedder` is ready), compared with the default.

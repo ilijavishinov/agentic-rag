@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field
+from datetime import date
+from typing import Any, Self
 
 
 @dataclass(frozen=True, slots=True)
@@ -12,6 +15,29 @@ class Document:
     id: str
     title: str
     text: str
+    access: tuple[str, ...] = ()
+    """Roles that may read it. Empty means everyone."""
+    valid_from: date | None = None
+    valid_until: date | None = None
+    """The first day on which it no longer counts, because a newer version has replaced it."""
+    replaces: str = ""
+    """Id of the older version, if there is one."""
+
+
+@dataclass(frozen=True, slots=True)
+class Reader:
+    """Who is asking, and for which day. Decides which passages exist for a question.
+
+    The default has no roles, so whoever forgets to set it sees less and never more.
+    """
+
+    roles: frozenset[str] = frozenset()
+    on: date | None = None
+    """Answer with the rules of this day. `None` means today."""
+
+    @property
+    def day(self) -> date:
+        return self.on or date.today()
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,6 +49,12 @@ class Chunk:
     title: str
     section: str
     text: str
+    context: str = ""
+    """One line, written by a model, that says what the piece is about. Only used for searching:
+    a citation must point to the document's own words."""
+    access: tuple[str, ...] = ()
+    valid_from: date | None = None
+    valid_until: date | None = None
 
     @property
     def source(self) -> str:
@@ -31,8 +63,25 @@ class Chunk:
 
     @property
     def searchable_text(self) -> str:
-        """The text that gets indexed. Headings often hold the best keywords."""
-        return f"{self.source}\n{self.text}"
+        """The text that gets indexed. Headings and context often hold the best keywords."""
+        return "\n".join(part for part in (self.source, self.context, self.text) if part)
+
+    def may_be_read_by(self, reader: Reader) -> bool:
+        return not self.access or not reader.roles.isdisjoint(self.access)
+
+    def is_valid_on(self, day: date) -> bool:
+        started = self.valid_from is None or self.valid_from <= day
+        return started and (self.valid_until is None or day < self.valid_until)
+
+    def to_row(self) -> dict[str, Any]:
+        """Plain values, for a database or a file."""
+        days = {name: _iso(getattr(self, name)) for name in ("valid_from", "valid_until")}
+        return asdict(self) | days | {"access": list(self.access)}
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any]) -> Self:
+        days = {name: _day(row.get(name)) for name in ("valid_from", "valid_until")}
+        return cls(**{**row, **days, "access": tuple(row.get("access") or ())})
 
 
 @dataclass(frozen=True, slots=True)
@@ -80,3 +129,15 @@ class Answer:
     rejected_markers: tuple[int, ...] = ()
     """Markers the model wrote that match no retrieved passage. They are removed from `text`."""
     searches: tuple[str, ...] = field(default=())
+    disagreement: str = ""
+    """What the sources contradict each other about. Empty when they agree."""
+    answered: bool = True
+    """False when the documents do not contain the answer."""
+
+
+def _iso(day: date | None) -> str:
+    return day.isoformat() if day else ""
+
+
+def _day(text: str | None) -> date | None:
+    return date.fromisoformat(text) if text else None

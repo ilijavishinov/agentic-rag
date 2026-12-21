@@ -22,6 +22,10 @@ RULES = {
     ],
     "holds the role": [("| Winter lead | Ilse Marten |", "The winter lead is Ilse Marten")],
     "deputy of the winter lead": [("| Ilse Marten | Tomas Reuben |", "It is Tomas Reuben")],
+    "refuge hut last": [
+        ("holds food for ten days", "Ten days"),
+        ("lasts for fourteen days", "or fourteen days"),
+    ],
     # [99] never exists, so it must be gone from the finished answer.
     "runway": [("1.2 metres", "At least 1.2 metres [99]")],
 }
@@ -63,7 +67,11 @@ def reply(prompt: str, fields: list[str]) -> dict[str, Any]:
             return {"plan": "...", "enough": enough, "missing": "" if enough else "a name"}
         case "answer":
             answer, _ = facts(question, given("passages"))
-            return {"answer": answer or "The handbook does not say.", "answered": bool(answer)}
+            return {
+                "answer": answer or "The handbook does not say.",
+                "answered": bool(answer),
+                "disagreement": "Ten or fourteen days." if " or fourteen" in answer else "none",
+            }
         case "next_thought":
             results = re.findall(r"Result of look_up:\n(.*?)\n</turn>", prompt, re.DOTALL)
             if not results:

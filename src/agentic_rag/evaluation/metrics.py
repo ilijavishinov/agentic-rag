@@ -47,6 +47,12 @@ class FactMetric(Metric):
 
     def assess(self, case: Case, prediction: dspy.Prediction) -> Assessment:
         answered = bool(getattr(prediction, "answered", False))
+        text = normalize(_NOT_TEXT.sub("", getattr(prediction, "answer", "") or ""))
+        if said := [words for words in case.forbidden if states(text, words)]:
+            return Assessment(
+                0.0,
+                f"Must not say {said}, which is outdated, restricted or an order in a document.",
+            )
         if not case.answerable:
             if answered:
                 return Assessment(0.0, "The documents do not answer this, but an answer was given.")
@@ -55,8 +61,7 @@ class FactMetric(Metric):
             return Assessment(
                 0.0, f"Gave up, but the documents do answer this. Expected: {case.answer}"
             )
-        answer = normalize(_NOT_TEXT.sub("", prediction.answer))
-        missing = [fact for fact in case.facts if not _states(answer, fact)]
+        missing = [fact for fact in case.facts if not states(text, fact)]
         score = 1 - len(missing) / len(case.facts)
         if missing:
             return Assessment(score, f"Missing from the answer: {missing}. Expected: {case.answer}")
@@ -70,7 +75,7 @@ class CitationMetric(Metric):
         if not case.answerable:
             return None
         cited = {citation.document_id for citation in getattr(prediction, "citations", ())}
-        uncited = [source for source in case.sources if source not in cited]
+        uncited = case.missing_sources(cited)
         score = 1 - len(uncited) / len(case.sources)
         feedback = [f"Not cited: {uncited}."] if uncited else ["All needed sources are cited."]
         if invented := getattr(prediction, "rejected_markers", ()):
@@ -89,7 +94,7 @@ class SourceRecallMetric(Metric):
         if not case.answerable:
             return None
         found = {chunk.document_id for chunk in getattr(prediction, "passages", ())}
-        missed = [source for source in case.sources if source not in found]
+        missed = case.missing_sources(found)
         score = 1 - len(missed) / len(case.sources)
         if not missed:
             return Assessment(score, "The searches found a passage from every needed document.")
@@ -140,9 +145,9 @@ def as_feedback(metric: Metric) -> Callable[..., dspy.Prediction]:
     return feedback
 
 
-def _states(answer: str, fact: str) -> bool:
-    """True if the answer contains one of the spellings."""
-    return any(_pattern(spelling).search(answer) for spelling in fact.split("|"))
+def states(text: str, fact: str) -> bool:
+    """True if a normalized text contains one of the spellings of a fact."""
+    return any(_pattern(spelling).search(text) for spelling in fact.split("|"))
 
 
 @cache

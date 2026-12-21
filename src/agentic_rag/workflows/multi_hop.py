@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from agentic_rag.retrieval import SearchQuery
 from agentic_rag.steps import (
@@ -32,17 +32,19 @@ class MultiHopWorkflow(EvidenceWorkflow):
         search: Search,
         check_evidence: CheckEvidence,
         write_answer: WriteAnswer,
-        titles: Sequence[str],
+        titles: Callable[[], Sequence[str]],
         *,
         max_hops: int = 3,
+        context_tokens: int = 1500,
     ) -> None:
-        super().__init__(parse_question, write_answer)
+        """`titles` is asked again for each question, because it depends on the reader."""
+        super().__init__(parse_question, write_answer, context_tokens=context_tokens)
         if max_hops < 1:
             raise ValueError("max_hops must be at least 1")
         self.plan_searches = plan_searches
         self.search = search
         self.check_evidence = check_evidence
-        self._titles = tuple(titles)
+        self._titles = titles
         self._max_hops = max_hops
 
     def gather(self, question: ParsedQuestion, evidence: Evidence) -> None:
@@ -50,7 +52,7 @@ class MultiHopWorkflow(EvidenceWorkflow):
         for hop in range(1, self._max_hops + 1):
             searches = self.plan_searches(
                 question=question.text,
-                titles=self._titles,
+                titles=self._titles(),
                 passages=evidence.render(),
                 missing=missing,
                 previous_searches=evidence.searches,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -12,9 +13,14 @@ from typing import Annotated
 import typer
 import uvicorn
 
-from agentic_rag.application import Application, EmptyIndexError, WorkflowName
+from agentic_rag.application import (
+    Application,
+    EmbedderChangedError,
+    EmptyIndexError,
+    WorkflowName,
+)
 from agentic_rag.assistant import Assistant, Finished, Progress, Token
-from agentic_rag.domain import Answer, Turn
+from agentic_rag.domain import Answer, Reader, Turn
 from agentic_rag.evaluation import (
     Evaluator,
     JudgeMetric,
@@ -27,10 +33,12 @@ from agentic_rag.evaluation import (
 from agentic_rag.ingestion import IngestionReport, MassDeletionError
 from agentic_rag.llm import Effort
 from agentic_rag.optimization import GepaOptimizer
+from agentic_rag.reading import reading_as
 from agentic_rag.retrieval import SearchQuery
 from agentic_rag.retrieval.graph import GraphUnavailableError
 from agentic_rag.settings import GraphName, RerankerName, Settings
 from agentic_rag.steps import RerankerUnavailableError, Search, StepSettings
+from agentic_rag.tracing import Trace, find_gaps
 from agentic_rag.web import create_web_app
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
@@ -56,6 +64,14 @@ RerankOption = Annotated[
         "`cross-encoder` needs `uv sync --extra cross-encoder`."
     ),
 ]
+RolesOption = Annotated[
+    list[str] | None,
+    typer.Option("--as", help="Ask as somebody with this role, such as `medical`. Repeatable."),
+]
+DayOption = Annotated[
+    datetime | None,
+    typer.Option("--on", formats=["%Y-%m-%d"], help="Answer with the rules of this day."),
+]
 GraphOption = Annotated[
     GraphName | None,
     typer.Option("--graph", "-g", help="Search this graph too. Needs `rag build-graph` once."),
@@ -67,13 +83,24 @@ def ingest(
     allow_mass_deletion: Annotated[
         bool, typer.Option(help="Continue even if many documents would be deleted.")
     ] = False,
+    summaries: Annotated[
+        bool | None,
+        typer.Option(
+            help="Let Claude write a line about each chunk, to make it easier to find. One call "
+            "per changed document. The index remembers this choice."
+        ),
+    ] = None,
 ) -> None:
     """Bring the index up to date with the documents."""
+    application = Application()
     try:
-        report = Application().ingestion().run(allow_mass_deletion=allow_mass_deletion)
-    except MassDeletionError as error:
+        pipeline = application.ingestion(summaries=summaries)
+        report = pipeline.run(allow_mass_deletion=allow_mass_deletion)
+    except (MassDeletionError, ValueError) as error:
         raise _stop(error) from error
     typer.echo(_summary(report))
+    if application.models.ledger.records:
+        typer.secho(application.models.ledger.summary(), dim=True)
 
 
 @app.command()
@@ -98,10 +125,19 @@ def build_graph(
 
 
 @app.command()
-def search(query: str, limit: int = 5, graph: GraphOption = None) -> None:
+def search(
+    query: str,
+    limit: int = 5,
+    graph: GraphOption = None,
+    roles: RolesOption = None,
+    on: DayOption = None,
+) -> None:
     """Search without a model, to see what the retriever finds."""
     application = Application(Settings(graph=graph))
-    for hit in _open_search(application)(query=SearchQuery(query, limit=limit)):
+    find = _open_search(application)
+    with reading_as(_reader(roles, on)):
+        hits = find(query=SearchQuery(query, limit=limit))
+    for hit in hits:
         typer.secho(f"{hit.score:.4f}  {hit.chunk.source}  ({hit.chunk.id})", bold=True)
         typer.echo(f"{hit.chunk.text}\n")
 
@@ -113,10 +149,13 @@ def ask(
     prompts: PromptsOption = None,
     rerank: RerankOption = None,
     graph: GraphOption = None,
+    roles: RolesOption = None,
+    on: DayOption = None,
 ) -> None:
     """Answer one question and show every step."""
     application = _connect(rerank, graph)
-    asyncio.run(_show(application.assistant(workflow, prompts), question, []))
+    assistant = application.assistant(workflow, prompts)
+    asyncio.run(_show(assistant, question, [], _reader(roles, on)))
     typer.secho(application.models.ledger.summary(), dim=True)
 
 
@@ -126,12 +165,14 @@ def chat(
     prompts: PromptsOption = None,
     rerank: RerankOption = None,
     graph: GraphOption = None,
+    roles: RolesOption = None,
+    on: DayOption = None,
 ) -> None:
     """Have a conversation. Follow-up questions work. An empty line ends it."""
     assistant = _connect(rerank, graph).assistant(workflow, prompts)
     history: list[Turn] = []
     while question := typer.prompt("\nYou", default="", show_default=False).strip():
-        answer = asyncio.run(_show(assistant, question, history))
+        answer = asyncio.run(_show(assistant, question, history, _reader(roles, on)))
         history.append(Turn(question, answer.text))
 
 
@@ -140,14 +181,60 @@ def serve(port: int = 8000, rerank: RerankOption = None, graph: GraphOption = No
     """Serve a web page for asking questions, on http://localhost:8000 by default."""
     application = _connect(rerank, graph)
     assistants = {name.value: application.assistant(name) for name in WorkflowName}
-    web = create_web_app(assistants, default=WorkflowName.MULTI_HOP)
+    web = create_web_app(
+        assistants,
+        default=WorkflowName.MULTI_HOP,
+        traces=application.traces,
+        roles=application.corpus.roles(),
+    )
     # Only this computer can connect. Every question uses the owner's Claude plan.
     uvicorn.run(web, host="127.0.0.1", port=port, access_log=False)
 
 
 @app.command()
+def traces(
+    trace_id: Annotated[str | None, typer.Argument(help="Show every step of this one.")] = None,
+    limit: int = 10,
+) -> None:
+    """List the last answers, or show how one of them came about."""
+    store = Application().traces
+    if trace_id is None:
+        for each in store.recent(limit):
+            typer.echo(f"{each.id}  {each.asked_at:%Y-%m-%d %H:%M}  {_mark(each)}{each.question}")
+        return
+    trace = store.get(trace_id)
+    if trace is None:
+        raise _stop(ValueError(f"There is no trace {trace_id}"))
+    typer.secho(f"{trace.question}  ({trace.workflow}, read by {trace.reader})", bold=True)
+    depth: dict[int, int] = {}
+    for stage in trace.stages:
+        depth[stage["id"]] = level = depth.get(stage["parent"] or 0, 0) + 1
+        title = f": {stage['title']}" if stage["title"] else ""
+        typer.echo(f"{'  ' * level}{stage['label']}{title}  [{stage['seconds']:.1f} s]")
+        typer.secho(f"{'  ' * level}  {stage['summary']}", dim=True)
+    typer.echo(f"\n{trace.answer or trace.error}")
+    if trace.helpful is not None:
+        typer.echo(f"\n{_mark(trace)}{trace.comment}")
+
+
+@app.command()
+def review(days: Annotated[int, typer.Option(help="How far to look back.")] = 7) -> None:
+    """Show the questions that did not go well: complaints first, then those without an answer."""
+    asked = Application().traces.since(days)
+    gaps = find_gaps(asked)
+    for gap in gaps:
+        typer.secho(f"{gap.trace.id}  {_mark(gap.trace)}{gap.trace.question}", bold=True)
+        if gap.trace.comment:
+            typer.echo(f"  “{gap.trace.comment}”")
+        typer.secho(f"  {gap.reason}", dim=True)
+    typer.echo(f"{len(gaps)} of {len(asked)} questions in the last {days} days need a look.")
+    if gaps:
+        typer.echo("Show one with `rag traces ID`. Add good ones to data/questions.json.")
+
+
+@app.command()
 def evaluate_retrieval(
-    limit: int = 4, rerank: RerankOption = None, graph: GraphOption = None
+    limit: int = 10, rerank: RerankOption = None, graph: GraphOption = None
 ) -> None:
     """Score the search alone on all questions. Only `--rerank claude` uses your Claude plan."""
     application = _connect(rerank, graph)
@@ -157,9 +244,11 @@ def evaluate_retrieval(
         reports = evaluate_search(lambda query: search(query=query), cases, limit=limit)
     except RerankerUnavailableError as error:
         raise _stop(error) from error
-    typer.echo(f"{'kind':<14}{'recall':>8}{'MRR':>8}   ({limit} results per question)")
+    typer.echo(f"{'kind':<14}{'recall':>8}{'MRR':>8}{'facts':>8}   ({limit} results per question)")
     for kind, report in reports.items():
-        typer.echo(f"{kind:<14}{report.recall:>8.2f}{report.reciprocal_rank:>8.2f}")
+        typer.echo(
+            f"{kind:<14}{report.recall:>8.2f}{report.reciprocal_rank:>8.2f}{report.facts:>8.2f}"
+        )
     if rerank == RerankerName.CLAUDE:
         typer.secho(application.models.ledger.summary(), dim=True)
 
@@ -184,7 +273,8 @@ def evaluate(
     if not cases:
         raise typer.BadParameter(f"There are no {kind} questions in the {part} group")
     grader = JudgeMetric(StepSettings(lm=application.models.at(Effort.MEDIUM))) if judge else None
-    report = Evaluator(cases, default_metric(grader)).run(application.workflow(workflow, prompts))
+    evaluator = Evaluator(cases, default_metric(grader), text_of=application.corpus.text_of)
+    report = evaluator.run(application.workflow(workflow, prompts))
 
     for row in report.rows:
         color = "green" if row.score > 0.99 else "yellow" if row.score > 0.5 else "red"
@@ -192,6 +282,8 @@ def evaluate(
         typer.echo(f"      {row.answer}")
         if row.score <= 0.99:
             typer.secho(f"      {row.feedback}", dim=True)
+        if row.lost_in:
+            typer.secho(f"      Lost in {row.lost_in}", dim=True)
     typer.echo(f"\n{'kind':<14}{'n':>4}{'answer':>9}{'sources':>9}")
     for name, (count, score, recall) in report.by_kind().items():
         shown = f"{recall:.2f}" if recall is not None else "-"
@@ -278,8 +370,21 @@ def _open_search(application: Application) -> Search:
                 message = f"The graph is out of date for {changes} documents. Run `{command}`."
                 typer.secho(message, fg="yellow", err=True)
         return search
-    except (EmptyIndexError, GraphUnavailableError, RerankerUnavailableError) as error:
+    except (
+        EmptyIndexError,
+        EmbedderChangedError,
+        GraphUnavailableError,
+        RerankerUnavailableError,
+    ) as error:
         raise _stop(error) from error
+
+
+def _reader(roles: list[str] | None, on: datetime | None) -> Reader:
+    return Reader(frozenset(roles or ()), on.date() if on else None)
+
+
+def _mark(trace: Trace) -> str:
+    return {True: "👍 ", False: "👎 ", None: ""}[trace.helpful]
 
 
 def _stop(error: Exception) -> typer.Exit:
@@ -295,11 +400,12 @@ def _summary(report: IngestionReport) -> str:
     )
 
 
-async def _show(assistant: Assistant, question: str, history: list[Turn]) -> Answer:
+async def _show(assistant: Assistant, question: str, history: list[Turn], reader: Reader) -> Answer:
     """Print progress and tokens as they arrive, then the checked sources."""
     streamed = False
     answer: Answer | None = None
-    async for event in assistant.stream(question, history):
+    trace_id = ""
+    async for event in assistant.stream(question, history, reader):
         match event:
             case Progress(message):
                 typer.secho(f"  {message}", dim=True)
@@ -308,8 +414,8 @@ async def _show(assistant: Assistant, question: str, history: list[Turn]) -> Ans
                     typer.echo()
                 streamed = True
                 typer.echo(text, nl=False)
-            case Finished(result):
-                answer = result
+            case Finished(result, identifier):
+                answer, trace_id = result, identifier
     assert answer is not None
     typer.echo("" if streamed else f"\n{answer.text}")
     if answer.rejected_markers:
@@ -319,4 +425,8 @@ async def _show(assistant: Assistant, question: str, history: list[Turn]) -> Ans
     typer.echo()
     for citation in answer.citations:
         typer.echo(f"  [{citation.marker}] {citation.source}")
+    if answer.disagreement:
+        typer.secho(f"\n  The sources disagree: {answer.disagreement}", fg="yellow")
+    if trace_id:
+        typer.secho(f"  Every step: rag traces {trace_id}", dim=True)
     return answer

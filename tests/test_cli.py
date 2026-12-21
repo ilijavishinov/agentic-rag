@@ -1,9 +1,13 @@
+import re
 import shutil
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
+from agentic_rag.application import Application, EmbedderChangedError
 from agentic_rag.cli import app
+from agentic_rag.retrieval import HashingEmbedder
 from conftest import FakeModel
 
 
@@ -14,11 +18,54 @@ def run(*arguments: str) -> str:
 
 
 def test_ingest_and_search(fake: FakeModel) -> None:
-    assert "16 added" in run("ingest")
-    assert "16 unchanged" in run("ingest")
+    assert "36 added" in run("ingest")
+    assert "36 unchanged" in run("ingest")
     assert "Supply Flights > Runway" in run("search", "ice runway thickness", "--limit", "1")
     assert "multi_hop" in run("evaluate-retrieval")
+    assert "4417" not in run("search", "code of the steel cabinet")
+    assert "4417" in run("search", "code of the steel cabinet", "--as", "medical")
+    assert "every six hours" in run("search", "party calls the station", "--on", "2024-06-01")
     assert fake.prompts == []
+
+
+def test_summaries_are_remembered_and_paid_for_once(fake: FakeModel) -> None:
+    def describe(prompt: str) -> dict[str, object]:
+        passages = re.findall(r"^\[\d+\] ", prompt, re.MULTILINE)
+        return {"lines": ["A line with the word zanzibar."] * len(passages)}
+
+    fake.on("lines", describe)
+    assert "36 added" in run("ingest", "--summaries")
+    assert len(fake.prompts_for("lines")) == 36
+    assert "36 unchanged" in run("ingest")
+    assert "zanzibar" not in run("search", "zanzibar")  # Found through it, but never shown.
+    assert "36 updated" in run("ingest", "--no-summaries")
+    assert len(fake.prompts_for("lines")) == 36
+
+
+def test_an_index_from_another_embedder_is_refused(fake: FakeModel) -> None:
+    run("ingest")
+    other = Application(embedder=HashingEmbedder(dimensions=64))
+    with pytest.raises(EmbedderChangedError, match="rag ingest"):
+        _ = other.retriever
+    other.ingestion().run()
+    assert other.retriever
+    result = CliRunner().invoke(app, ["search", "runway"])
+    assert result.exit_code == 1 and "rag ingest" in result.output
+
+
+def test_a_complaint_leads_to_the_steps_of_its_answer(fake: FakeModel) -> None:
+    run("ingest")
+    output = run("ask", "How thick must the ice runway be?", "-w", "standard")
+    trace_id = output.split("rag traces ")[1].split()[0]
+    assert "0 of 1 questions" in run("review")
+    assert Application().traces.rate(trace_id, helpful=False, comment="Too short")
+    review = run("review")
+    assert trace_id in review and "Too short" in review and "1 of 1 questions" in review
+    assert trace_id in run("traces")
+    steps = run("traces", trace_id)
+    for name in ("Conversational rewriting", "BM25 keyword search", "Rank fusion", "Model call"):
+        assert name in steps
+    assert CliRunner().invoke(app, ["traces", "nothing"]).exit_code == 1
 
 
 def test_mass_deletion_ends_with_an_error(fake: FakeModel) -> None:
@@ -27,8 +74,8 @@ def test_mass_deletion_ends_with_an_error(fake: FakeModel) -> None:
     Path("data/handbook").mkdir()
     result = CliRunner().invoke(app, ["ingest"])
     assert result.exit_code == 1
-    assert "16 of 16" in result.output
-    assert "16 deleted" in run("ingest", "--allow-mass-deletion")
+    assert "36 of 36" in result.output
+    assert "36 deleted" in run("ingest", "--allow-mass-deletion")
 
 
 def test_ask_streams_an_answer_with_sources(fake: FakeModel) -> None:

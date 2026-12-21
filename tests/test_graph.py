@@ -172,7 +172,7 @@ def test_a_failure_keeps_what_is_finished(store: KnowledgeStore) -> None:
 
 def test_the_graph_joins_the_search_when_it_is_given(tmp_path: Path) -> None:
     settings = Settings(documents=DATA / "handbook", index=tmp_path / "index.db")
-    query = SearchQuery("ice runway", limit=10)
+    query = SearchQuery("runway measured at five points", limit=10)
 
     class OneAnswer(WordGraph):
         """Always finds one passage that no search for words would return."""

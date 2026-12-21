@@ -26,6 +26,10 @@ itself:
       Not cited: ['supply-flights']. The searches [...] never found ['supply-flights'].
 ```
 
+A question can also list what must *not* be said, such as an outdated number or a restricted code.
+Then the facts count nothing. `test_the_answer_key_fits_the_handbook` checks the key itself, because a
+mistake in it looks like a mistake of the model.
+
 The part about the searches does not change the score. It is there because it tells the reader
 which step to blame.
 
@@ -55,6 +59,10 @@ Two parts are our own:
   a limit, a prompt can end up containing the answers to the training questions.
 
 ## A real run
+
+This run is from the first handbook with 26 questions. Its prompts still load, but the file also holds
+the old instruction for writing answers, which does not mention contradictions. Run the optimizer again
+before you use it on the present handbook, which has 24 training, 16 validation and 25 holdout questions.
 
 `rag optimize -w standard --budget 40` sent 73 requests and took about 80 seconds. Of six
 rounds, one was skipped because all three runs were already perfect, four ideas brought no

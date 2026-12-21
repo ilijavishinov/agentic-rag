@@ -12,7 +12,6 @@ import json
 import logging
 import threading
 from collections.abc import Callable, Coroutine, Sequence
-from dataclasses import asdict
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -80,7 +79,7 @@ class LightRagGraph(GraphIndex):
             entries[document_id] = {
                 "name": name,
                 "fingerprint": fingerprint,
-                "chunks": [asdict(chunk) for chunk in chunks],
+                "chunks": [chunk.to_row() | {"context": ""} for chunk in chunks],
             }
             self._save(entries)
             # The old version goes last, so a failure before this point loses nothing.
@@ -111,9 +110,9 @@ class LightRagGraph(GraphIndex):
         # It refuses very short questions, and "G2" is a fair one.
         result = _wait(self._rag().aquery_data(f"Question: {query.text}", param))
         known = {
-            (_file(entry["name"]), chunk.searchable_text.strip()): chunk
+            (_file(entry["name"]), f"{chunk.source}\n{chunk.text}".strip()): chunk
             for entry in entries.values()
-            for chunk in (Chunk(**fields) for fields in entry["chunks"])
+            for chunk in map(Chunk.from_row, entry["chunks"])
         }
         found = [
             known.get((item["file_path"], item["content"].strip()))
@@ -137,7 +136,7 @@ class LightRagGraph(GraphIndex):
         # LightRAG rejects a text it already has. With the name in it, the same text can be read
         # again after a change of model. No line breaks, because the end of a text is trimmed.
         border = f"<|{name}|>"
-        text = "".join(chunk.searchable_text + border for chunk in chunks)
+        text = "".join(f"{chunk.source}\n{chunk.text}{border}" for chunk in chunks)
         rag = self._rag()
         _wait(rag.ainsert(text, border, True, ids=name, file_paths=_file(name)))
         # A failed extraction is written down and not raised.

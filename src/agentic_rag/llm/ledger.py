@@ -8,6 +8,8 @@ from typing import Any
 
 from dspy.utils.callback import BaseCallback
 
+from agentic_rag.tracing import note_real_request
+
 
 @dataclass(frozen=True, slots=True)
 class CallRecord:
@@ -28,6 +30,7 @@ class CallLedger:
         self._lock = threading.Lock()
 
     def add(self, record: CallRecord) -> None:
+        note_real_request(record.cost_usd)
         with self._lock:
             self._records.append(record)
 

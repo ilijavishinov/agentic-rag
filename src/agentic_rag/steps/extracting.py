@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Sequence
+from dataclasses import replace
 
 import dspy
 from pydantic import BaseModel, Field
 
 from agentic_rag.domain import Chunk, Fact
 from agentic_rag.steps.base import Step, StepSettings
+from agentic_rag.steps.passages import passage, quoted
 
 
 class StatedFact(BaseModel):
@@ -47,8 +49,9 @@ class ExtractFacts(Step):
         """Changes with the prompt and the model, so that an old graph is rebuilt."""
 
     def forward(self, chunks: Sequence[Chunk]) -> list[Fact]:
-        passages = "\n\n".join(
-            f"[{number}] {chunk.source}\n{chunk.text}" for number, chunk in enumerate(chunks, 1)
+        passages = quoted(
+            passage(number, replace(chunk, valid_from=None))
+            for number, chunk in enumerate(chunks, 1)
         )
         return [
             Fact(chunks[fact.passage - 1].id, fact.subject, fact.relation, fact.object)

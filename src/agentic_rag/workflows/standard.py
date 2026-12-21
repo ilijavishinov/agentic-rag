@@ -11,9 +11,14 @@ class StandardWorkflow(EvidenceWorkflow):
     """One search per part of the question. Cheap, and enough for most questions."""
 
     def __init__(
-        self, parse_question: ParseQuestion, search: Search, write_answer: WriteAnswer
+        self,
+        parse_question: ParseQuestion,
+        search: Search,
+        write_answer: WriteAnswer,
+        *,
+        context_tokens: int = 1500,
     ) -> None:
-        super().__init__(parse_question, write_answer)
+        super().__init__(parse_question, write_answer, context_tokens=context_tokens)
         self.search = search
 
     def gather(self, question: ParsedQuestion, evidence: Evidence) -> None:

@@ -9,6 +9,8 @@ import dspy
 
 from agentic_rag.domain import SearchHit
 from agentic_rag.steps.base import Step
+from agentic_rag.steps.passages import NOTE, as_quote
+from agentic_rag.tracing import Technique, stage
 
 
 class PickDocumentsSignature(dspy.Signature):  # type: ignore[misc]
@@ -35,10 +37,14 @@ class PickDocuments(Step):
         excerpts: dict[str, str] = {}
         for hit in hits:
             text = " ".join(hit.chunk.text.split())[: self._excerpt_length]
-            excerpts.setdefault(hit.chunk.document_id, f"{hit.chunk.title}: {text}")
-        candidates = "\n".join(f"{key} | {excerpt}" for key, excerpt in excerpts.items())
-        chosen = self.ask(question=question, candidates=candidates).document_ids
-        return [key for key in dict.fromkeys(chosen) if key in excerpts][: self._max_documents]
+            excerpts.setdefault(hit.chunk.document_id, as_quote(f"{hit.chunk.title}: {text}"))
+        lines = "\n".join(f"{key} | {excerpt}" for key, excerpt in excerpts.items())
+        with stage(Technique.PICKING) as this:
+            chosen = self.ask(question=question, candidates=f"{NOTE}\n{lines}").document_ids
+            picked = [key for key in dict.fromkeys(chosen) if key in excerpts]
+            picked = picked[: self._max_documents]
+            this.note(", ".join(picked) or "None", offered=list(excerpts), picked=picked)
+            return picked
 
     def describe(self, **inputs: Any) -> str:
         return "Choosing documents to read more closely"

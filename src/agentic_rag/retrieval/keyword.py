@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from agentic_rag.domain import Chunk, SearchHit
 from agentic_rag.retrieval.base import Retriever, SearchQuery
 from agentic_rag.text import tokenize
+from agentic_rag.tracing import Technique, stage, table
 
 
 class KeywordRetriever(Retriever):
@@ -31,6 +32,12 @@ class KeywordRetriever(Retriever):
         self._average_length = sum(self._lengths) / max(1, len(self._lengths))
 
     def search(self, query: SearchQuery) -> list[SearchHit]:
+        with stage(Technique.KEYWORDS) as this:
+            hits = self._search(query)
+            this.note(f"{len(hits)} matches", words=tokenize(query.text), results=table(hits))
+            return hits
+
+    def _search(self, query: SearchQuery) -> list[SearchHit]:
         scores: dict[int, float] = defaultdict(float)
         for word in set(tokenize(query.text)):
             postings = self._postings.get(word, {})

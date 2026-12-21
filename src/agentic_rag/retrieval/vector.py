@@ -9,6 +9,7 @@ import numpy as np
 from agentic_rag.domain import Chunk, SearchHit
 from agentic_rag.retrieval.base import Retriever, SearchQuery
 from agentic_rag.retrieval.embeddings import Embedder, Vectors
+from agentic_rag.tracing import Technique, stage, table
 
 
 class VectorRetriever(Retriever):
@@ -22,6 +23,12 @@ class VectorRetriever(Retriever):
         self._embedder = embedder
 
     def search(self, query: SearchQuery) -> list[SearchHit]:
+        with stage(Technique.VECTORS) as this:
+            hits = self._search(query)
+            this.note(f"{len(hits)} matches", embedder=self._embedder.version, results=table(hits))
+            return hits
+
+    def _search(self, query: SearchQuery) -> list[SearchHit]:
         if not self._chunks:
             return []
         similarities = self._vectors @ self._embedder.embed([query.text])[0]

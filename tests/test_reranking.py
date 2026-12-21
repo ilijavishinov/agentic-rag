@@ -125,13 +125,15 @@ def test_the_most_helpful_passages_come_first(reranker: Reranker) -> None:
 
 def test_more_passages_are_considered_than_returned(reranker: Reranker, scorer: FakeScorer) -> None:
     """Otherwise reranking could never bring in a passage that the search ranked too low."""
-    search = Search(FixedRetriever([1] * 11 + [9] + [99]), reranker, candidates=12)
-    assert worths(search(query=QUERY)) == [9, 1, 1]
+    search = Search(FixedRetriever([*range(11, 0, -1), 50, 99]), reranker, candidates=12)
+    assert worths(search(query=QUERY)) == [50, 11, 10]
     assert scorer.calls == 1
 
 
 def test_equal_passages_keep_their_order(reranker: Reranker) -> None:
     retriever = FixedRetriever([4, 4, 4])
+    for name, chunk in zip(("Ada", "Bo", "Cy"), retriever.chunks, strict=True):
+        object.__setattr__(chunk, "text", f"{chunk.text} Ask {name}.")  # Or they would be copies.
     hits = Search(retriever, reranker)(query=QUERY)
     assert [hit.chunk for hit in hits] == retriever.chunks
 

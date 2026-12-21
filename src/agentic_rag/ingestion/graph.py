@@ -96,5 +96,7 @@ class GraphBuilder:
     def _fingerprint(self, chunks: Sequence[Chunk]) -> str:
         parts = [self._graph.version]
         for chunk in chunks:
-            parts += (chunk.id, chunk.searchable_text)
+            # Without the line that a model wrote about the chunk: the graph does not use it.
+            row = chunk.to_row() | {"context": ""}
+            parts += map(str, row.values())
         return hashlib.sha256("\0".join(parts).encode()).hexdigest()

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal, Self
 
-from agentic_rag.domain import Chunk, SearchHit
+from agentic_rag.domain import Chunk, Reader, SearchHit
 from agentic_rag.text import contains_term
 
 
@@ -22,8 +22,12 @@ class SearchQuery:
     match: Literal["all", "any"] = "all"
     document_ids: frozenset[str] | None = None
     """Search only these documents. `None` means all of them."""
+    reader: Reader = field(default_factory=Reader)
+    """Passages this reader may not see, or that do not count on that day, are never results."""
 
     def allows(self, chunk: Chunk) -> bool:
+        if not chunk.may_be_read_by(self.reader) or not chunk.is_valid_on(self.reader.day):
+            return False
         if self.document_ids is not None and chunk.document_id not in self.document_ids:
             return False
         if not self.required_terms:
@@ -37,7 +41,7 @@ class SearchQuery:
     def relaxations(self) -> Iterator[SearchQuery]:
         """Looser versions of this query, strictest first.
 
-        The document filter is never loosened: it is a decision, not a guess.
+        The document filter and the reader are never loosened: they are decisions, not guesses.
         """
         if len(self.required_terms) > 1 and self.match == "all":
             yield replace(self, match="any")

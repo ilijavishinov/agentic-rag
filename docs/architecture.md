@@ -10,7 +10,7 @@
          workflows/           the order of the steps
               │
            steps/             one model call each, plus Search
-          ╱       ╲
+          ╱       ╲           (all of them report to tracing/)
    retrieval/     DSPy        finding passages, also in a graph │ calling the model through llm/
        │
    ingestion/                 fills the store that retrieval reads
@@ -65,12 +65,63 @@ same fields, one evaluator and one optimizer work for all of them.
 keeps it. The agent may cite `[7]` from its second lookup, and it still means the same passage at
 the end.
 
+**The reader is set once.** Several places start searches: the planner's queries, the second pass, the
+agent's tool. If each had to pass on who is asking, one of them would forget it some day and leak a
+restricted passage. So `Workflow.forward` sets the reader in a context variable, and `Search` adds it to
+every query. Nothing else can start a search. Whoever forgets the reader entirely gets the default, which
+has no roles. `test_no_prompt_of_any_workflow_holds_a_secret` reads every prompt of every workflow,
+because a good answer does not prove that the model was told nothing.
+
+**The filter runs before the ranking.** `SearchQuery.allows` is checked by every retriever. If the
+results were filtered afterwards, hidden passages would take up places, and the reader would get fewer
+results for a reason that nobody can see. Titles are filtered as well: "Incident Report of August 2025"
+already says something.
+
+**Old versions stay in the index.** `with_validity` gives a replaced page an end date. Deleting it would
+make "what was the rule in 2024?" unanswerable, and a page announced for next year would count today.
+
+**A contradiction is not a copy.** "Food for ten days" and "food for fourteen days" share almost all
+words. `without_copies` therefore looks at what differs, and keeps both if it is a number, a name or a
+word like "not". The answer step is told to show both sides, and says in a field of its own what they
+disagree about.
+
+**An order in a document is a quote.** The sentence that says so is part of the passages, not of the
+instructions, because GEPA rewrites instructions. `as_quote` also makes sure that a text cannot close
+the `<passages>` tag or look like the number of another passage.
+
+**The index remembers how it was made.** It stores the version of the embedder and refuses to be searched
+with another one. It also stores whether summaries were chosen. Otherwise, the next plain `rag ingest`
+would see different chunks and throw the paid lines away.
+
+## Following a question
+
+Every part reports what it does with `stage(...)`: which technique, what went in, what came out. A stage
+that starts inside another belongs to it, so the stages form a tree. Nobody has to pass a recorder around,
+and without one, reporting does nothing.
+
+```text
+   stage(...) in every part ──► Recorder ──► StageChanged ──► the panel on the page, live
+                                    │
+                                    └──► TraceStore ◄── thumbs up or down ──► rag review
+```
+
+Model calls are reported by a DSPy callback, so that calls which DSPy makes on its own are included too.
+A reply from DSPy's cache looks exactly like a new one there. Only the engine knows the difference, so it
+marks the real requests.
+
+`rag evaluate` uses the same stages to say where a missing fact got lost: never found, ranked too low, cut
+by the budget, or ignored by the model. Each of these needs a different repair.
+
 ## The graph
 
 `GraphIndex` is the interface of a complete GraphRAG. It is a `Retriever` that can also replace and
 delete documents. It does not mention entities, prompts or databases, because every framework has
 its own. It fixes one thing: a search returns the chunks that were put in, because citations, the
 evaluation and the fusion with BM25 and vectors need exactly those.
+
+The graph is updated by a command of its own, so it can be older than the index. `CurrentGraph` stands
+between the two and drops every result that the index does not have in the same words. The access rules
+of the index apply, not the old ones in the graph.
 
 ```text
    rag ingest                 rag build-graph                         a question
@@ -103,7 +154,7 @@ may need others.
 2. Write a test class that inherits from `GraphIndexContract` in
    [`graph_contract.py`](../tests/graph_contract.py) and provides a `graph` fixture. The contract
    checks, for example, that a replaced document leaves nothing behind and that a search finds a
-   passage through its connections.
+   passage through its connections. It also checks that restricted and outdated passages stay hidden.
 3. Pass it to `Application(graph=...)`, or give it a name in `GraphName` and a case in `Application`.
 
 The same contract runs against Neo4j, LightRAG and a 40-line graph in memory, which the offline tests
@@ -127,7 +178,9 @@ a cached low-effort reply.
 
 `web/server.py` turns the events of `Assistant.stream` into one JSON object per line, and
 `web/page.html` draws them. There is no build step and no JavaScript library. The server keeps no
-conversation: the page sends the earlier turns with each question, as `rag chat` does in memory.
+conversation: the page sends the earlier turns with each question, as `rag chat` does in memory. When
+another role or day is chosen, the page forgets the earlier turns, or an answer for the doctor would be
+part of the next prompt for everyone.
 
 Every question uses the owner's Claude plan, so other websites must not be able to ask. The server
 listens on 127.0.0.1 only, refuses other host names, and accepts only JSON, which a browser does not

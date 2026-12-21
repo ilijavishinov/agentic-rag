@@ -30,8 +30,9 @@ class TwoPassWorkflow(EvidenceWorkflow):
         fusion: ReciprocalRankFusion | None = None,
         *,
         first_pass_limit: int = 12,
+        context_tokens: int = 1500,
     ) -> None:
-        super().__init__(parse_question, write_answer)
+        super().__init__(parse_question, write_answer, context_tokens=context_tokens)
         self.search = search
         self.pick_documents = pick_documents
         self._fusion = fusion or ReciprocalRankFusion()

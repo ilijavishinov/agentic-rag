@@ -48,14 +48,14 @@ def multi_hop(search: Search) -> MultiHopWorkflow:
         search,
         CheckEvidence(),
         WriteAnswer(),
-        TITLES,
+        lambda: TITLES,
         max_hops=3,
     )
 
 
 @pytest.fixture
 def agent(search: Search) -> AgentWorkflow:
-    return AgentWorkflow(ParseQuestion(), search, WriteAnswer(), TITLES, max_turns=4)
+    return AgentWorkflow(ParseQuestion(), search, WriteAnswer(), lambda: TITLES, max_turns=4)
 
 
 def test_standard_searches_once_per_part(model: FakeModel, search: Search) -> None:

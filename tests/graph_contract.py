@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import copy
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import date
 
-from agentic_rag.domain import Chunk
+from agentic_rag.domain import Chunk, Reader
 from agentic_rag.retrieval import SearchQuery
 from agentic_rag.retrieval.graph import GraphIndex
 from conftest import make_chunk
@@ -113,3 +115,20 @@ class GraphIndexContract:
 
     def test_copied_programs_share_the_graph(self, graph: GraphIndex) -> None:
         assert copy.deepcopy(graph) is graph
+
+    def test_only_what_the_reader_may_see_is_found(self, graph: GraphIndex) -> None:
+        fill(graph)
+        secret = replace(MASTER, access=("harbour",))
+        graph.replace("people", "f6", [secret])
+        question = "Who may close the north bridge?"
+        assert "people" not in {chunk.document_id for chunk in found(graph, question)}
+        reader = Reader(frozenset({"harbour"}))
+        assert secret in found(graph, question, reader=reader)
+
+    def test_only_what_counts_on_that_day_is_found(self, graph: GraphIndex) -> None:
+        fill(graph)
+        old = replace(MASTER, valid_from=date(2023, 1, 1), valid_until=date(2024, 1, 1))
+        graph.replace("people", "f7", [old])
+        question = "Who may close the north bridge?"
+        for day, visible in {date(2023, 6, 1): True, date(2024, 1, 1): False}.items():
+            assert (old in found(graph, question, reader=Reader(on=day))) is visible

@@ -24,6 +24,7 @@ from agentic_rag.ingestion import (
 )
 from agentic_rag.llm import Effort, LanguageModels
 from agentic_rag.retrieval import (
+    Corpus,
     Embedder,
     HashingEmbedder,
     HybridRetriever,
@@ -36,6 +37,7 @@ from agentic_rag.retrieval import (
     WeightedRetriever,
 )
 from agentic_rag.retrieval.graph import (
+    CurrentGraph,
     GraphIndex,
     GraphUnavailableError,
     Neo4jGraph,
@@ -45,6 +47,7 @@ from agentic_rag.settings import GraphName, RerankerName, Settings
 from agentic_rag.steps import (
     CheckEvidence,
     CrossEncoderReranker,
+    DescribeChunks,
     ExtractFacts,
     ParseQuestion,
     PickDocuments,
@@ -55,6 +58,7 @@ from agentic_rag.steps import (
     StepSettings,
     WriteAnswer,
 )
+from agentic_rag.tracing import TraceStore
 from agentic_rag.workflows import (
     AgentWorkflow,
     MultiHopWorkflow,
@@ -73,6 +77,14 @@ class WorkflowName(StrEnum):
 
 class EmptyIndexError(RuntimeError):
     """Raised when a search is needed before anything was ingested."""
+
+
+class EmbedderChangedError(RuntimeError):
+    """Raised when the index was made with another embedder than the one in use.
+
+    Vectors of two embedders cannot be compared. The search would not fail, it would quietly
+    return the wrong passages.
+    """
 
 
 class Application:
@@ -102,10 +114,23 @@ class Application:
         return KnowledgeStore(self.settings.index)
 
     @cached_property
+    def corpus(self) -> Corpus:
+        return Corpus(self.store.load()[0])
+
+    @cached_property
+    def traces(self) -> TraceStore:
+        return TraceStore(self.settings.traces)
+
+    @cached_property
     def retriever(self) -> Retriever:
         chunks, vectors = self.store.load()
         if not chunks:
             raise EmptyIndexError("The index is empty. Run `rag ingest` first.")
+        if others := self.store.embeddings() - {self._embedder.version}:
+            raise EmbedderChangedError(
+                f"The index was made with the embedder {', '.join(sorted(others))}, but "
+                f"{self._embedder.version} is in use. Run `rag ingest` to embed everything again."
+            )
         hybrid = HybridRetriever(
             [
                 WeightedRetriever(KeywordRetriever(chunks), self.settings.keyword_weight),
@@ -124,7 +149,9 @@ class Application:
             hybrid = HybridRetriever(
                 [
                     WeightedRetriever(hybrid, 1.0),
-                    WeightedRetriever(self.graph, self.settings.graph_weight),
+                    WeightedRetriever(
+                        CurrentGraph(self.graph, self.corpus), self.settings.graph_weight
+                    ),
                 ],
                 ReciprocalRankFusion(k=2),
             )
@@ -167,13 +194,25 @@ class Application:
         guard = DeletionGuard(self.settings.max_deleted_share)
         return GraphBuilder(self.store, self.graph, guard)
 
-    def ingestion(self) -> IngestionPipeline:
+    def ingestion(self, *, summaries: bool | None = None) -> IngestionPipeline:
+        """`summaries` adds a line by a model to each chunk, at one call per changed document.
+
+        The index remembers the choice. Otherwise, the next plain `rag ingest` would see other
+        chunks than before and throw the paid lines away.
+        """
+        if summaries is not None:
+            self.store.choose("summaries", "yes" if summaries else "no")
+        describe = None
+        if self.store.choice("summaries") == "yes":
+            settings = StepSettings(lm=self.models.at(Effort.LOW), adapter=dspy.JSONAdapter())
+            describe = DescribeChunks(settings)
         return IngestionPipeline(
             source=MarkdownFolder(self.settings.documents),
             chunker=HeadingChunker(self.settings.chunk_tokens),
             embedder=self._embedder,
             store=self.store,
             guard=DeletionGuard(self.settings.max_deleted_share),
+            describe=describe,
         )
 
     def search(self, *, strict: bool = False) -> Search:
@@ -182,7 +221,9 @@ class Application:
         return Search(
             self.retriever,
             self._reranker(),
+            corpus=self.corpus,
             limit=self.settings.results_per_search + extra,
+            candidates=self.settings.search_candidates,
             strict=strict,
         )
 
@@ -200,13 +241,25 @@ class Application:
         return workflow
 
     def assistant(self, name: WorkflowName, prompts: Path | None = None) -> Assistant:
-        return Assistant(self.workflow(name, prompts))
+        return Assistant(self.workflow(name, prompts), self.traces, name=name.value)
 
     def _standard(self) -> Workflow:
-        return StandardWorkflow(ParseQuestion(), self.search(), WriteAnswer())
+        return StandardWorkflow(
+            ParseQuestion(),
+            self.search(),
+            WriteAnswer(),
+            context_tokens=self.settings.context_tokens,
+        )
 
     def _two_pass(self) -> Workflow:
-        return TwoPassWorkflow(ParseQuestion(), self.search(), PickDocuments(), WriteAnswer())
+        return TwoPassWorkflow(
+            ParseQuestion(),
+            self.search(),
+            PickDocuments(),
+            WriteAnswer(),
+            first_pass_limit=self.settings.search_candidates,
+            context_tokens=self.settings.context_tokens,
+        )
 
     def _multi_hop(self) -> Workflow:
         # Planning returns nested objects, which JSON expresses best. Planning and checking
@@ -218,8 +271,9 @@ class Application:
             self.search(),
             CheckEvidence(StepSettings(lm=careful)),
             WriteAnswer(),
-            self.store.titles(),
+            self.corpus.titles,
             max_hops=self.settings.max_hops,
+            context_tokens=self.settings.context_tokens,
         )
 
     def _agent(self) -> Workflow:
@@ -227,8 +281,9 @@ class Application:
             ParseQuestion(),
             self.search(),
             WriteAnswer(),
-            self.store.titles(),
+            self.corpus.titles,
             max_turns=self.settings.max_agent_turns,
+            context_tokens=self.settings.context_tokens,
         )
 
     def _reranker(self) -> Reranker | None:
