@@ -14,6 +14,15 @@ winter lead is Ilse Marten. The question contains no word that points to the sec
 deputy of the winter lead?") and splits a compound question into parts. Dependent questions stay
 whole, because the second half cannot be searched before the first is answered.
 
+**Every search** then goes through the same stations, whichever workflow starts it:
+
+```text
+filter by reader and day ► BM25, vectors, graph ► merge ► drop copies ► rerank ► whole sections ► cut
+```
+
+Reranking and the graph are optional. The passages of all searches are collected, and each prompt gets
+the strongest ones first, up to a limit. Being found by several searches makes a passage stronger.
+
 **Checking citations** removes every `[n]` that matches no retrieved passage and reports it.
 
 ## Standard
@@ -25,7 +34,7 @@ passage with the name never shows up, so a good answer is "the winter lead, no n
 
 ## Two-pass
 
-1. Search broadly, with three times as many results.
+1. Search broadly, with twice as many results.
 2. Show the model a short excerpt from each document and let it pick up to three.
 3. Search again, only inside those.
 4. Merge both result lists with rank fusion. The second list counts double.
@@ -48,7 +57,7 @@ the name is not among the first results, so nobody can pick it.
 ```
 
 The planner sees the question, the passages so far, what is missing, the earlier searches and the
-titles of all documents. The titles matter: a planner that sees "Station Roles" in the list can
+titles of all documents that the reader may see. The titles matter: a planner that sees "Station Roles" in the list can
 search for roles, and it does not look for documents that do not exist.
 
 In our example the planner noticed this at once and planned both searches in the first hop. When it
@@ -81,7 +90,7 @@ submit("Ilse Marten, the winter lead ... [1][7]")
 
 ## Multi-hop or agent?
 
-Both solved every question in the set. The difference is control.
+Both solved every question of the first handbook. The difference is control.
 
 | | Multi-hop | Agent |
 |---|---|---|

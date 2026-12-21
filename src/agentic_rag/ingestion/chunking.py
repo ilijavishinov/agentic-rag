@@ -52,6 +52,9 @@ class HeadingChunker:
                 title=document.title,
                 section=section,
                 text=text,
+                access=document.access,
+                valid_from=document.valid_from,
+                valid_until=document.valid_until,
             )
             for number, (section, text) in enumerate(texts)
         ]

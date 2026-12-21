@@ -1,7 +1,7 @@
 """Scoring an answer, with a reason in words.
 
-The number is enough for Bootstrap and MIPROv2. GEPA also reads the words: they tell its
-reflection model what went wrong, so write them like advice to a colleague.
+GEPA reads the words as well as the number: they tell its reflection model what went wrong, so
+write them like advice to a colleague.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import re
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 import dspy
@@ -17,7 +18,12 @@ import dspy
 from agentic_rag.evaluation.cases import Case
 from agentic_rag.text import normalize
 
-_MARKER = re.compile(r"\[\d+\]")
+# Citation markers are not facts, and Markdown emphasis would split `**22** litres`.
+_NOT_TEXT = re.compile(r"\[\d+\]|[*_`]")
+
+# What must not stand before a fact: the rest of a word or number (`18`, `1.8`, `1,240`,
+# `twenty-six`) or a minus sign. The dash of a range, as in `9:00-11:00`, is fine.
+_START = r"(?<![\w.])(?<!\d,)(?<!ty-)(?<!(?<!\w)[-\u2212\u2013](?=\d))"
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +47,12 @@ class FactMetric(Metric):
 
     def assess(self, case: Case, prediction: dspy.Prediction) -> Assessment:
         answered = bool(getattr(prediction, "answered", False))
+        text = normalize(_NOT_TEXT.sub("", getattr(prediction, "answer", "") or ""))
+        if said := [words for words in case.forbidden if states(text, words)]:
+            return Assessment(
+                0.0,
+                f"Must not say {said}, which is outdated, restricted or an order in a document.",
+            )
         if not case.answerable:
             if answered:
                 return Assessment(0.0, "The documents do not answer this, but an answer was given.")
@@ -49,8 +61,7 @@ class FactMetric(Metric):
             return Assessment(
                 0.0, f"Gave up, but the documents do answer this. Expected: {case.answer}"
             )
-        answer = normalize(_MARKER.sub("", prediction.answer))
-        missing = [fact for fact in case.facts if not _states(answer, fact)]
+        missing = [fact for fact in case.facts if not states(text, fact)]
         score = 1 - len(missing) / len(case.facts)
         if missing:
             return Assessment(score, f"Missing from the answer: {missing}. Expected: {case.answer}")
@@ -64,7 +75,7 @@ class CitationMetric(Metric):
         if not case.answerable:
             return None
         cited = {citation.document_id for citation in getattr(prediction, "citations", ())}
-        uncited = [source for source in case.sources if source not in cited]
+        uncited = case.missing_sources(cited)
         score = 1 - len(uncited) / len(case.sources)
         feedback = [f"Not cited: {uncited}."] if uncited else ["All needed sources are cited."]
         if invented := getattr(prediction, "rejected_markers", ()):
@@ -83,7 +94,7 @@ class SourceRecallMetric(Metric):
         if not case.answerable:
             return None
         found = {chunk.document_id for chunk in getattr(prediction, "passages", ())}
-        missed = [source for source in case.sources if source not in found]
+        missed = case.missing_sources(found)
         score = 1 - len(missed) / len(case.sources)
         if not missed:
             return Assessment(score, "The searches found a passage from every needed document.")
@@ -118,16 +129,6 @@ def default_metric(judge: Metric | None = None) -> Metric:
     return CombinedMetric([*parts, (0.5, judge)] if judge else parts)
 
 
-def as_score(metric: Metric) -> Callable[..., float]:
-    """The form that Bootstrap and MIPROv2 expect: a plain number."""
-
-    def score(example: dspy.Example, prediction: dspy.Prediction, trace: Any = None) -> float:
-        assessment = metric.assess(example.case, prediction)
-        return assessment.score if assessment else 1.0
-
-    return score
-
-
 def as_feedback(metric: Metric) -> Callable[..., dspy.Prediction]:
     """The form that GEPA expects: a number and the reason for it."""
 
@@ -144,9 +145,14 @@ def as_feedback(metric: Metric) -> Callable[..., dspy.Prediction]:
     return feedback
 
 
-def _states(answer: str, fact: str) -> bool:
-    """True if the answer contains one of the spellings, not as part of a longer number."""
-    return any(
-        re.search(rf"(?<![\w.]){re.escape(normalize(spelling))}(?!\d)", answer)
-        for spelling in fact.split("|")
-    )
+def states(text: str, fact: str) -> bool:
+    """True if a normalized text contains one of the spellings of a fact."""
+    return any(_pattern(spelling).search(text) for spelling in fact.split("|"))
+
+
+@cache
+def _pattern(spelling: str) -> re.Pattern[str]:
+    """Matches whole words and whole numbers only. A final `*` lets the last word go on."""
+    stem = spelling.removesuffix("*")
+    word_end = r"(?!\d)" if stem != spelling else r"(?!\w)"
+    return re.compile(_START + re.escape(normalize(stem)) + word_end + r"(?![.,:]\d)")

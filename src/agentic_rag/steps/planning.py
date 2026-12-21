@@ -10,6 +10,7 @@ import dspy
 from pydantic import BaseModel, Field
 
 from agentic_rag.steps.base import Step
+from agentic_rag.tracing import Technique, stage
 
 
 class PlannedSearch(BaseModel):
@@ -55,16 +56,25 @@ class PlanSearches(Step):
         missing: str,
         previous_searches: Sequence[str],
     ) -> list[PlannedSearch]:
-        result = self.ask(
-            question=question,
-            document_titles=list(titles),
-            passages=passages,
-            missing=missing,
-            previous_searches=list(previous_searches),
-        )
-        done = {search.casefold() for search in previous_searches}
-        fresh = [s for s in result.searches if s.query.strip() and s.query.casefold() not in done]
-        return fresh[: self._max_searches]
+        with stage(Technique.PLANNING, f"Looking for: {missing}") as this:
+            result = self.ask(
+                question=question,
+                document_titles=list(titles),
+                passages=passages,
+                missing=missing,
+                previous_searches=list(previous_searches),
+            )
+            done = {search.casefold() for search in previous_searches}
+            fresh = [
+                search
+                for search in result.searches
+                if search.query.strip() and search.query.casefold() not in done
+            ][: self._max_searches]
+            this.note(
+                " / ".join(search.query for search in fresh) or "No new idea, so the search ends",
+                searches=[search.model_dump() for search in fresh],
+            )
+            return fresh
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,8 +100,15 @@ class CheckEvidence(Step):
     reason_first = True
 
     def forward(self, question: str, passages: str) -> EvidenceVerdict:
-        result = self.ask(question=question, passages=passages)
-        return EvidenceVerdict(enough=result.enough, missing=result.missing or "")
+        with stage(Technique.EVIDENCE_CHECK) as this:
+            result = self.ask(question=question, passages=passages)
+            verdict = EvidenceVerdict(enough=result.enough, missing=result.missing or "")
+            this.note(
+                "Enough to answer" if verdict.enough else f"Still missing: {verdict.missing}",
+                enough=verdict.enough,
+                reasoning=str(getattr(result, "reasoning", getattr(result, "plan", "")) or ""),
+            )
+            return verdict
 
     def describe(self, **inputs: Any) -> str:
         return "Checking whether the passages are enough"

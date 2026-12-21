@@ -30,12 +30,17 @@ class TwoPassWorkflow(EvidenceWorkflow):
         fusion: ReciprocalRankFusion | None = None,
         *,
         first_pass_limit: int = 12,
+        context_tokens: int = 1500,
     ) -> None:
-        super().__init__(parse_question, write_answer)
+        super().__init__(parse_question, write_answer, context_tokens=context_tokens)
         self.search = search
         self.pick_documents = pick_documents
         self._fusion = fusion or ReciprocalRankFusion()
         self._first_pass_limit = first_pass_limit
+
+    @property
+    def calls_per_question(self) -> tuple[int, int]:
+        return 3, 3  # Parse, pick and answer.
 
     def gather(self, question: ParsedQuestion, evidence: Evidence) -> None:
         for part in question.parts:

@@ -5,10 +5,17 @@ description = "Agentic RAG in DSPy: hybrid search, multi-hop retrieval, an agent
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "dspy[optuna]>=3.5.0,<3.6",
+    "dspy>=3.5.0,<3.6",
+    "neo4j>=5.28",
     "numpy>=2.0",
+    "starlette>=0.40",
     "typer>=0.15",
+    "uvicorn>=0.30",
 ]
+
+[project.optional-dependencies]
+cross-encoder = ["fastembed>=0.10,<0.11"]
+lightrag = ["lightrag-hku>=1.5.8,<1.6"]
 
 [project.scripts]
 rag = "agentic_rag.cli:app"
@@ -22,7 +29,9 @@ packages = ["src/agentic_rag"]
 
 [dependency-groups]
 dev = [
+    "httpx2>=2.0",
     "mypy>=1.14",
+    "playwright>=1.49",
     "pre-commit>=4.0",
     "pytest>=8.3",
     "ruff>=0.9",
@@ -30,13 +39,19 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q -m 'not live'"
-markers = ["live: sends real requests to Claude through Claude Code; run with -m live"]
+pythonpath = ["scripts"]
+addopts = "-q -m 'not live and not e2e and not neo4j and not cross_encoder'"
+markers = [
+    "live: sends real requests to Claude through Claude Code; run with -m live",
+    "e2e: starts the real commands and a browser, with a stand-in for Claude; run with -m e2e",
+    "neo4j: starts a Neo4j server of its own, downloaded on first use; run with -m neo4j",
+    "cross_encoder: loads the real cross-encoder, downloaded on first use; run with -m cross_encoder",
+]
 filterwarnings = ["ignore::DeprecationWarning"]
 
 [tool.ruff]
 line-length = 100
-src = ["src", "tests"]
+src = ["src", "tests", "scripts"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]

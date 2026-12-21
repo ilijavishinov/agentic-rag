@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from agentic_rag.domain import SearchHit
 from agentic_rag.retrieval.base import Retriever, SearchQuery
 from agentic_rag.retrieval.fusion import ReciprocalRankFusion
+from agentic_rag.tracing import Technique, stage, table
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,4 +41,8 @@ class HybridRetriever(Retriever):
         # lists still has a chance to win overall.
         wide = query.with_limit(max(query.limit, self._candidates))
         rankings = [(part.weight, part.retriever.search(wide)) for part in self._parts]
-        return self._fusion.fuse(rankings)[: query.limit]
+        with stage(Technique.FUSION) as this:
+            hits = self._fusion.fuse(rankings)[: query.limit]
+            weights = ", ".join(f"{weight:g}" for weight, _ in rankings)
+            this.note(f"{len(rankings)} lists merged", weights=weights, results=table(hits))
+            return hits

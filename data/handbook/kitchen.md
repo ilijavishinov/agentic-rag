@@ -10,6 +10,8 @@ Tell the cook about allergies before the season starts. The galley is free of pe
 
 The cook has Sundays off. Two volunteers cook dinner, and the rota hangs on the fridge.
 
+The volunteers choose the meal by Friday, so that the cook can take the food out of the cold store in time. They also clean the galley before it closes.
+
 ## Bread
 
 Fresh bread is baked on Monday, Wednesday and Saturday.

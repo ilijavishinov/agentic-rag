@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>agentic-rag</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div id="chat">
+<header>
+  <h1>Calder Station handbook</h1>
+  <nav aria-label="Pages">
+    <a href="/" aria-current="page">Chat</a>
+    <a href="/evaluation">Evaluation</a>
+    <a href="/history">History</a>
+  </nav>
+  <button id="show-panel" type="button">Show the steps</button>
+  <div class="quiet" style="flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem">
+    <label>Workflow <select id="workflow"></select></label>
+    <label>Asking as <select id="role"><option value="">everyone</option></select></label>
+    <label>With the rules of <input id="day" type="date" title="Empty means today"></label>
+    <button id="reset" type="button">New conversation</button>
+  </div>
+  <div id="hint" class="quiet" style="flex-basis: 100%"></div>
+</header>
+
+<main>
+  <section id="examples">
+    <p class="quiet" style="margin: 0">Ask anything about the station, for example:</p>
+    <div><button type="button">What is the name of the person who must allow someone to open a generator's engine block?</button><span class="quiet">needs two documents</span></div>
+    <div><button type="button">For how many days does the food in the refuge hut last?</button><span class="quiet">two documents contradict each other</span></div>
+    <div><button type="button">How often does a field party have to call the station?</button><span class="quiet">try the rules of 1 June 2024 too</span></div>
+    <div><button type="button">What is the code of the steel cabinet in the clinic?</button><span class="quiet">try it as medical too</span></div>
+    <div><button type="button">What did visitors write about the runway, and how thick must it be?</button><span class="quiet">one page tries to give orders</span></div>
+    <div><button type="button">Can I bring my dog to the station?</button><span class="quiet">not in the handbook</span></div>
+  </section>
+  <div id="conversation"></div>
+</main>
+
+<form id="ask">
+  <textarea id="question" rows="1" aria-label="Question" placeholder="Your question" autofocus></textarea>
+  <button id="send">Ask</button>
+</form>
+</div>
+
+<aside id="panel" aria-label="How the answer was made">
+  <div class="top"><h2>Behind the answer</h2><button id="hide-panel" type="button">Close</button></div>
+  <p id="panel-hint" class="quiet">Ask something. Every technique and every model call shows up here while it runs. Click a step for its details.</p>
+  <div id="trace"></div>
+</aside>
+
+<script type="module">
+import { $, add, createTrace, readLines, showFeedback, showTrace } from "/trace.js";
+
+const HINTS = {
+  "standard": "Searches once, then answers.",
+  "two-pass": "Searches broadly, then again inside the documents it picked.",
+  "multi-hop": "Plans, searches and checks in a loop until the evidence is enough.",
+  "agent": "The model decides what to look up and when it is done.",
+};
+const form = $("ask");
+let turns = [];         // What the server needs to understand a follow-up question.
+let running = null;     // The AbortController of the question being answered.
+
+/** Write the answer with each [n] as a link to its source. Never uses innerHTML. */
+function showAnswer(target, answer, prefix) {
+  const sources = new Map(answer.citations.map((c) => [String(c.marker), c.source]));
+  target.replaceChildren();
+  for (const piece of answer.text.split(/(\[\d+\])/)) {
+    const number = piece.match(/^\[(\d+)\]$/)?.[1];
+    if (!sources.has(number)) { target.append(piece); continue; }
+    const link = add(target, "a", "marker", piece);
+    link.href = `#${prefix}-${number}`;
+    link.title = sources.get(number);
+  }
+}
+
+function showExchange(question) {
+  const article = add($("conversation"), "article");
+  add(article, "h2", "", question);
+  const details = add(article, "details");
+  details.open = true;
+  const summary = add(details, "summary", "", "Working…");
+  const steps = add(details, "ol");
+  const answer = add(article, "div", "answer");
+  const prefix = `source-${$("conversation").childElementCount}`;
+  const started = performance.now();
+  const trace = createTrace(question);
+  showTrace(trace);
+
+  const stop = (label) => {
+    const seconds = ((performance.now() - started) / 1000).toFixed(1);
+    const count = steps.childElementCount;
+    summary.textContent = `${label} ${count} ${count === 1 ? "step" : "steps"}, ${seconds} s`;
+    details.open = false;
+  };
+  return {
+    progress: ({ message }) => add(steps, "li", "", message),
+    stage: ({ stage }) => {
+      const panel = $("panel");
+      const following = panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 60;
+      trace.update(stage);
+      if (following) panel.scrollTop = panel.scrollHeight;
+    },
+    token: ({ text }) => answer.append(text),
+    finished: ({ answer: result, trace_id: traceId }) => {
+      stop("Done:");
+      // The streamed text may hold invalid markers. This one is checked.
+      showAnswer(answer, result, prefix);
+      const list = add(article, "ul", "sources");
+      for (const { marker, source } of result.citations) {
+        add(list, "li", "", `[${marker}] ${source}`).id = `${prefix}-${marker}`;
+      }
+      if (result.rejected_markers.length) {
+        add(article, "p", "quiet", `Removed markers without a passage: ${result.rejected_markers.join(", ")}`);
+      }
+      if (result.disagreement) add(article, "p", "note", `The sources disagree. ${result.disagreement}`);
+      if (traceId) showFeedback(article, traceId);
+      const back = add(article.querySelector(".feedback") ?? article, "button", "", "Show the steps");
+      back.addEventListener("click", () => { showTrace(trace); $("panel").classList.add("open"); });
+    },
+    error: ({ message }) => {
+      stop("Stopped:");
+      add(article, "p", "problem", message).setAttribute("role", "alert");
+    },
+  };
+}
+
+const currentReader = () => `${$("role").value}|${$("day").value}`;
+
+const atBottom = () => innerHeight + scrollY >= document.body.scrollHeight - 40;
+const toBottom = () => scrollTo(0, document.body.scrollHeight);
+
+/** Change the page and keep the newest text in view, unless the reader has scrolled up. */
+function follow(change) {
+  const following = atBottom();
+  change();
+  if (following) toBottom();
+}
+
+async function ask(question) {
+  const controller = running = new AbortController();
+  $("send").disabled = true;
+  $("examples").hidden = true;
+  const view = showExchange(question);
+  const reader = currentReader();
+  toBottom();
+  let complete = false;
+  try {
+    await ready;
+    const response = await fetch("/api/ask", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        question, workflow: $("workflow").value, history: turns,
+        roles: $("role").value ? [$("role").value] : [], on: $("day").value || null,
+      }),
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error((await response.json()).error);
+    for await (const event of readLines(response)) {
+      follow(() => view[event.type](event));
+      if (event.type === "finished" && running === controller && reader === currentReader()) {
+        turns.push({ question, answer: event.answer.text });
+      }
+      complete ||= event.type === "finished" || event.type === "error";
+    }
+    if (!complete) throw new Error("The connection ended before the answer was complete.");
+  } catch (error) {
+    if (!controller.signal.aborted) follow(() => view.error(error));
+  } finally {
+    if (running === controller) {
+      running = null;
+      $("send").disabled = false;
+    }
+  }
+}
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const question = $("question").value.trim();
+  if (!question || running) return;
+  $("question").value = "";
+  ask(question);
+});
+$("question").addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    form.requestSubmit();
+  }
+});
+$("examples").addEventListener("click", (event) => {
+  if (event.target.matches("button") && !running) ask(event.target.textContent);
+});
+$("reset").addEventListener("click", () => {
+  running?.abort();
+  running = null;
+  turns = [];
+  $("conversation").replaceChildren();
+  $("trace").replaceChildren();
+  $("panel-hint").hidden = false;
+  $("examples").hidden = false;
+  $("send").disabled = false;
+  $("question").focus();
+});
+
+const showHint = () => { $("hint").textContent = HINTS[$("workflow").value] ?? ""; };
+$("workflow").addEventListener("change", showHint);
+
+/** Earlier answers may hold what the new reader must not know, or what does not count that day. */
+function changeReader() {
+  if ($("conversation").childElementCount) {
+    const day = $("day").value ? `the rules of ${$("day").value}` : "today's rules";
+    const text = `Now asking as ${$("role").value || "everyone"} with ${day}. Earlier answers are not passed on.`;
+    follow(() => add($("conversation"), "p", "quiet", text));
+  }
+  turns = [];
+}
+$("role").addEventListener("change", changeReader);
+$("day").addEventListener("change", changeReader);
+
+async function loadWorkflows() {
+  const { names, default: preferred, roles } = await (await fetch("/api/workflows")).json();
+  for (const name of names) $("workflow").add(new Option(name, name, false, name === preferred));
+  for (const role of roles) $("role").add(new Option(role, role));
+  showHint();
+}
+const ready = loadWorkflows();
+</script>
+</body>
+</html>

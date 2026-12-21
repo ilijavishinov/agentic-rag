@@ -1,3 +1,6 @@
+---
+effective: 2023-11-01
+---
 # Snow Vehicles
 
 The station owns two tracked vehicles. Keys hang in the locked cabinet beside the workshop door.
@@ -11,7 +14,7 @@ The station owns two tracked vehicles. Keys hang in the locked cabinet beside th
 
 ## Drivers
 
-Drivers need the two-day course and a supervised drive of 20 kilometres.
+Drivers need the two-day course and a supervised drive of 20 kilometres. The course is held in November and again in January. The field safety officer keeps the list of drivers.
 
 ## Cold starts
 

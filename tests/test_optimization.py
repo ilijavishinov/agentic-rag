@@ -4,14 +4,7 @@ import dspy
 import pytest
 
 from agentic_rag.evaluation import Case, default_metric
-from agentic_rag.optimization import (
-    BootstrapOptimizer,
-    GeneralRuleProposer,
-    GepaOptimizer,
-    MiproOptimizer,
-    PromptOptimizer,
-    StepRotation,
-)
+from agentic_rag.optimization import GeneralRuleProposer, GepaOptimizer, StepRotation
 from agentic_rag.retrieval import KeywordRetriever
 from agentic_rag.steps import ParseQuestion, Search, WriteAnswer
 from agentic_rag.workflows import StandardWorkflow, Workflow
@@ -80,40 +73,6 @@ def test_gepa_rewrites_only_the_chosen_step(
     assert instructions(workflow) == before
     reflection = instructed.prompts_for("diagnosis")[0]
     assert "Missing from the answer" in reflection
-
-
-def test_bootstrap_collects_examples_from_good_runs(
-    model: FakeModel, workflow: Workflow, cases: list[Case]
-) -> None:
-    model.on("answer", {"answer": "It costs 4 coins [1].", "answered": True})
-    improved = BootstrapOptimizer(default_metric(), max_examples=2).optimize(workflow, cases, [])
-    demos = {name: len(p.demos) for name, p in improved.named_predictors()}
-    assert demos == {"parse_question.predict": 2, "write_answer.predict": 2}
-    assert all(not p.demos for _, p in workflow.named_predictors())
-
-
-def test_bootstrap_ignores_bad_runs(
-    model: FakeModel, workflow: Workflow, cases: list[Case]
-) -> None:
-    model.on("answer", {"answer": "No idea.", "answered": True})
-    improved = BootstrapOptimizer(default_metric()).optimize(workflow, cases, [])
-    assert all(not p.demos for _, p in improved.named_predictors())
-
-
-def test_mipro_runs_behind_the_same_interface(
-    instructed: InstructedModel, workflow: Workflow, cases: list[Case]
-) -> None:
-    # MIPROv2 asks for dataset and program descriptions before it writes instructions.
-    for field in ("observations", "summary", "program_description", "module_description"):
-        instructed.on(field, {})
-    instructed.on("proposed_instruction", {"proposed_instruction": GOOD_RULE})
-    lm = dspy.LM("fake/model", engine=instructed, cache=False)
-    with dspy.context(lm=lm, adapter=dspy.XMLAdapter()):
-        optimizer: PromptOptimizer = MiproOptimizer(
-            default_metric(), task_model=lm, prompt_model=lm, candidates=2, trials=4, threads=1
-        )
-        improved = optimizer.optimize(workflow, cases[:2], cases[2:])
-    assert instructions(improved)["write_answer.predict"] == GOOD_RULE
 
 
 def test_rotation_takes_turns_and_rejects_unknown_steps() -> None:

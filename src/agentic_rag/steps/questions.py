@@ -10,6 +10,7 @@ import dspy
 
 from agentic_rag.domain import Turn
 from agentic_rag.steps.base import Step
+from agentic_rag.tracing import Technique, stage
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,10 +49,19 @@ class ParseQuestion(Step):
             f"User: {turn.question}\nAssistant: {turn.answer}"
             for turn in history[-self._max_turns :]
         )
-        result = self.ask(conversation=conversation or "(none)", question=question)
-        text = result.standalone_question.strip() or question
-        parts = [part.strip() for part in result.separate_questions or [] if part.strip()]
-        return ParsedQuestion(text=text, parts=tuple(parts[: self._max_parts]) or (text,))
+        with stage(Technique.REWRITING, question) as this:
+            result = self.ask(conversation=conversation or "(none)", question=question)
+            text = result.standalone_question.strip() or question
+            parts = [part.strip() for part in result.separate_questions or [] if part.strip()]
+            parsed = ParsedQuestion(text=text, parts=tuple(parts[: self._max_parts]) or (text,))
+            this.note(
+                "Unchanged" if parsed.parts == (question,) else " / ".join(parsed.parts),
+                original=question,
+                rewritten=text,
+                parts=list(parsed.parts),
+                earlier_turns=min(len(history), self._max_turns),
+            )
+            return parsed
 
     def describe(self, **inputs: Any) -> str:
         return "Reading the question"

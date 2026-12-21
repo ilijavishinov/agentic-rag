@@ -1,3 +1,6 @@
+---
+effective: 2025-11-01
+---
 # Supply Flights
 
 Flights arrive from Port Sorrel between November and February. There are no scheduled flights in winter.
@@ -14,6 +17,8 @@ Flights arrive from Port Sorrel between November and February. There are no sche
 ## Runway
 
 The ice runway must be at least 1.2 metres thick. It is measured at five points on the day before each landing.
+
+If one of the points is too thin, the landing is moved by two days and the measurement is repeated. The logistics coordinator tells Port Sorrel about it by satellite phone.
 
 ## Unloading
 

@@ -12,3 +12,17 @@ dist/
 
 # Built by `rag ingest`
 data/index.db
+
+# Questions, answers and whole prompts, also from restricted documents
+data/traces/
+data/traces.db
+data/evaluations/
+
+# Downloaded by `--rerank cross-encoder`
+data/models/
+
+# Built by `rag build-graph -g lightrag`
+data/lightrag/
+
+# Downloaded and filled by `scripts/local_neo4j.py`
+.neo4j/

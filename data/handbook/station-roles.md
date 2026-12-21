@@ -1,3 +1,7 @@
+---
+effective: 2025-03-03
+replaces: station-roles-2024
+---
 # Station Roles
 
 Calder Station has five named roles during the winter season. Every role has a deputy who takes over during illness or leave.

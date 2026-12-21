@@ -1,19 +1,20 @@
 # How the prompts are optimized
 
-DSPy separates *what* a step does (its signature) from *how* it is asked (its instruction and its
-examples). An optimizer changes only the second part. The result is a JSON file that you can read,
-compare and put under version control.
+DSPy separates *what* a step does (its signature) from *how* it is asked (its instruction). An
+optimizer changes only the second part. This project uses GEPA, which learns from written feedback
+and not only from scores. The result is a JSON file that you can read, compare and put under version
+control.
 
 ```bash
-uv run rag optimize -w standard -o gepa --budget 40
+uv run rag optimize -w standard --budget 40
 uv run rag prompts  -w standard prompts/standard-gepa.json   # what changed
 uv run rag evaluate -w standard -p prompts/standard-gepa.json
 ```
 
-## What every optimizer needs
+## What GEPA needs
 
-**Questions in three groups.** Optimizers learn from *train*, choose between candidates with
-*validation*, and never see *holdout*. Only the holdout score is honest. The group depends on a hash
+**Questions in three groups.** GEPA learns from *train*, chooses between candidates with
+*validation*, and never sees *holdout*. Only the holdout score is honest. The group depends on a hash
 of the question's id, so new questions never move old ones.
 
 **A metric.** 70% of the score is for the expected facts, 30% for citing the needed documents. A
@@ -25,27 +26,22 @@ itself:
       Not cited: ['supply-flights']. The searches [...] never found ['supply-flights'].
 ```
 
+A question can also list what must *not* be said, such as an outdated number or a restricted code.
+Then the facts count nothing. `test_the_answer_key_fits_the_handbook` checks the key itself, because a
+mistake in it looks like a mistake of the model.
+
 The part about the searches does not change the score. It is there because it tells the reader
 which step to blame.
 
-## Three optimizers
+Facts must appear as whole words and whole numbers: "sixteen" is not "six", and "-4 °C" is not "4 °C".
+In `data/questions.json`, a `*` at the end lets a word go on, so `22 l*` accepts "22 litres".
 
-| | Changes | Learns from | Cost |
-|---|---|---|---|
-| Bootstrap | examples | its own good runs | at most one run per training question |
-| MIPROv2 | instructions and examples | scores | one validation round per trial, plus the setup |
-| GEPA | instructions | scores and written feedback | set by the budget |
+**A budget.** `--budget` limits how often a question may be answered and scored. Each time costs 2 to
+6 model calls, depending on the workflow. The default is 40.
 
-Only GEPA has been run with Claude for this project so far. Bootstrap and MIPROv2 are tested with
-the fake model, which shows that they work but not how much they help.
+## How GEPA works
 
-**Bootstrap** runs the training questions. When a run scores at least 0.9, the inputs and outputs
-of its steps become few-shot examples.
-
-**MIPROv2** collects examples in the same way and writes several new instructions per step. Then it
-tries combinations, and prefers ones that resemble those that worked.
-
-**GEPA** works like a careful colleague:
+It works like a careful colleague:
 
 1. Run three training questions and collect score and feedback.
 2. Choose one step and show its instruction, inputs, outputs and feedback to the reflection model.
@@ -54,7 +50,7 @@ tries combinations, and prefers ones that resemble those that worked.
 4. Run the same three questions again. If the score did not improve, drop the idea.
 5. Otherwise score it on the validation questions. Keep every version that is best on at least one.
 
-Two parts of GEPA are our own:
+Two parts are our own:
 
 - [`StepRotation`](../src/agentic_rag/optimization/selection.py) decides which step is next. With
   `--step write_answer`, only that step changes. Use it when you know where the problem is.
@@ -64,7 +60,11 @@ Two parts of GEPA are our own:
 
 ## A real run
 
-`rag optimize -w standard -o gepa --budget 40` sent 73 requests and took about 80 seconds. Of six
+This run is from the first handbook with 26 questions. Its prompts still load, but the file also holds
+the old instruction for writing answers, which does not mention contradictions. Run the optimizer again
+before you use it on the present handbook, which has 24 training, 16 validation and 25 holdout questions.
+
+`rag optimize -w standard --budget 40` sent 73 requests and took about 80 seconds. Of six
 rounds, one was skipped because all three runs were already perfect, four ideas brought no
 improvement, and the last one was kept. It tells the parser to add words that a document might use:
 

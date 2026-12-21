@@ -6,6 +6,7 @@ import logging
 
 from agentic_rag.domain import SearchHit
 from agentic_rag.retrieval.base import Retriever, SearchQuery
+from agentic_rag.tracing import Technique, stage
 
 logger = logging.getLogger(__name__)
 
@@ -26,5 +27,8 @@ class RelaxingRetriever(Retriever):
             if hits:
                 break
             logger.info("No hits for %r, trying a looser query", query.text)
-            hits = self._inner.search(looser)
+            wanted = " ".join(looser.required_terms) or "nothing"
+            with stage(Technique.RELAXATION, f"Required words now: {wanted}") as this:
+                hits = self._inner.search(looser)
+                this.note(f"{len(hits)} matches", match=looser.match)
         return hits

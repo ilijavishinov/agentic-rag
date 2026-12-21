@@ -16,7 +16,11 @@ DATA = Path(__file__).parents[1] / "data"
 
 @pytest.fixture
 def live_application(tmp_path: Path) -> Application:
-    settings = Settings(documents=DATA / "handbook", index=tmp_path / "index.db")
+    settings = Settings(
+        documents=DATA / "handbook",
+        index=tmp_path / "index.db",
+        traces=tmp_path / "traces",
+    )
     application = Application(settings, models=LanguageModels(settings.model, cache=False))
     application.connect()
     application.ingestion().run()
