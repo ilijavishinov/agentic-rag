@@ -103,6 +103,18 @@ def test_chat_remembers_earlier_turns(fake: FakeModel) -> None:
     assert "Assistant: At least 1.2 metres [1]." in second
 
 
+def test_the_page_knows_what_each_workflow_costs(fake: FakeModel) -> None:
+    run("ingest")
+    overview = Application().evaluation().overview()
+    assert {each["name"]: each["calls"] for each in overview["workflows"]} == {
+        "standard": [2, 2],
+        "two-pass": [3, 3],
+        "multi-hop": [4, 7],
+        "agent": [3, 14],
+    }
+    assert fake.prompts == []
+
+
 def test_optimize_then_inspect_then_evaluate(fake: FakeModel) -> None:
     run("ingest")
     fake.on("diagnosis", {"diagnosis": "Vague.", "new_instruction": "Always cite [n]."})
@@ -113,3 +125,6 @@ def test_optimize_then_inspect_then_evaluate(fake: FakeModel) -> None:
     assert "write_answer.predict" in run("prompts", "-w", "standard", saved)
     output = run("evaluate", "-w", "standard", "-p", saved, "--kind", "single")
     assert "2.0 model calls per question" in output
+    (report,) = Application().evaluations.recent()  # The web page lists it.
+    assert (report["workflow"], report["questions"]) == ("standard", 3)
+    assert report["prompts"] == "standard-gepa.json"

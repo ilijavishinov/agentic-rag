@@ -47,6 +47,11 @@ class MultiHopWorkflow(EvidenceWorkflow):
         self._titles = titles
         self._max_hops = max_hops
 
+    @property
+    def calls_per_question(self) -> tuple[int, int]:
+        # Parse and answer, and per hop a plan and a check. The last hop has no check.
+        return 4, 1 + 2 * self._max_hops
+
     def gather(self, question: ParsedQuestion, evidence: Evidence) -> None:
         missing = "\n".join(question.parts)
         for hop in range(1, self._max_hops + 1):

@@ -6,7 +6,6 @@ import asyncio
 import json
 import logging
 from datetime import datetime
-from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
@@ -22,12 +21,14 @@ from agentic_rag.application import (
 from agentic_rag.assistant import Assistant, Finished, Progress, Token
 from agentic_rag.domain import Answer, Reader, Turn
 from agentic_rag.evaluation import (
+    EvaluationPlan,
     Evaluator,
-    JudgeMetric,
     Kind,
+    Part,
     default_metric,
     evaluate_search,
     load_cases,
+    select_cases,
     split_cases,
 )
 from agentic_rag.ingestion import IngestionReport, MassDeletionError
@@ -37,18 +38,11 @@ from agentic_rag.reading import reading_as
 from agentic_rag.retrieval import SearchQuery
 from agentic_rag.retrieval.graph import GraphUnavailableError
 from agentic_rag.settings import GraphName, RerankerName, Settings
-from agentic_rag.steps import RerankerUnavailableError, Search, StepSettings
+from agentic_rag.steps import RerankerUnavailableError, Search
 from agentic_rag.tracing import Trace, find_gaps
 from agentic_rag.web import create_web_app
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
-
-
-class Part(StrEnum):
-    TRAIN = "train"
-    VALIDATION = "validation"
-    HOLDOUT = "holdout"
-    ALL = "all"
 
 
 WorkflowOption = Annotated[
@@ -178,7 +172,7 @@ def chat(
 
 @app.command()
 def serve(port: int = 8000, rerank: RerankOption = None, graph: GraphOption = None) -> None:
-    """Serve a web page for asking questions, on http://localhost:8000 by default."""
+    """Serve a web page for asking and evaluating, on http://localhost:8000 by default."""
     application = _connect(rerank, graph)
     assistants = {name.value: application.assistant(name) for name in WorkflowName}
     web = create_web_app(
@@ -186,6 +180,7 @@ def serve(port: int = 8000, rerank: RerankOption = None, graph: GraphOption = No
         default=WorkflowName.MULTI_HOP,
         traces=application.traces,
         roles=application.corpus.roles(),
+        evaluation=application.evaluation() if application.settings.questions.exists() else None,
     )
     # Only this computer can connect. Every question uses the owner's Claude plan.
     uvicorn.run(web, host="127.0.0.1", port=port, access_log=False)
@@ -213,6 +208,7 @@ def traces(
         typer.echo(f"{'  ' * level}{stage['label']}{title}  [{stage['seconds']:.1f} s]")
         typer.secho(f"{'  ' * level}  {stage['summary']}", dim=True)
     typer.echo(f"\n{trace.answer or trace.error}")
+    typer.secho(f"\nThe file, with every prompt: {store.path(trace_id)}", dim=True)
     if trace.helpful is not None:
         typer.echo(f"\n{_mark(trace)}{trace.comment}")
 
@@ -265,16 +261,16 @@ def evaluate(
     rerank: RerankOption = None,
     graph: GraphOption = None,
 ) -> None:
-    """Answer a group of questions and score the answers."""
+    """Answer a group of questions and score the answers. The web page shows the report too."""
     application = _connect(rerank, graph)
-    everything = load_cases(application.settings.questions)
-    group = everything if part == Part.ALL else getattr(split_cases(everything), part)
-    cases = [case for case in group if kind in (None, case.kind)]
+    cases = select_cases(load_cases(application.settings.questions), part, kind)
     if not cases:
         raise typer.BadParameter(f"There are no {kind} questions in the {part} group")
-    grader = JudgeMetric(StepSettings(lm=application.models.at(Effort.MEDIUM))) if judge else None
-    evaluator = Evaluator(cases, default_metric(grader), text_of=application.corpus.text_of)
+    evaluator = Evaluator(cases, application.metric(judge), text_of=application.corpus.text_of)
     report = evaluator.run(application.workflow(workflow, prompts))
+    plan = EvaluationPlan(workflow=workflow, part=part, kind=kind, judge=judge)
+    file = prompts.name if prompts else ""
+    application.evaluations.save(plan, report, setup=application.search_setup, prompts=file)
 
     for row in report.rows:
         color = "green" if row.score > 0.99 else "yellow" if row.score > 0.5 else "red"

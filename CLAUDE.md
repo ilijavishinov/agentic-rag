@@ -21,7 +21,7 @@ uv run python scripts/local_neo4j.py start   # also stop and status, all in .neo
 uv run rag build-graph               # real calls: 36 for Neo4j, about 180 with -g lightrag
 uv run rag ask "..." -g neo4j        # searches the graph too
 uv run rag ask "..." -w multi-hop    # standard | two-pass | multi-hop | agent
-uv run rag serve                     # web page on http://localhost:8000, with a panel of all steps
+uv run rag serve                     # chat, evaluation and history on http://localhost:8000
 uv run rag ask "..." --as medical --on 2024-06-01        # another reader, another day
 uv run rag traces                    # last answers; `rag traces ID` shows every step
 uv run rag review                    # what went wrong in the last 7 days
@@ -62,6 +62,10 @@ uv run rag evaluate-retrieval --rerank cross-encoder     # free; `--rerank claud
 - All searches go through `Search`, which adds the reader. A new retriever must call `query.allows(chunk)`.
   Everything that shows titles or passages to a model takes them from `Corpus` or `Evidence`.
 - Document text reaches a prompt only through `steps/passages.py`.
+- Traces and reports are readable files, written through `RecordFolder`. Ids from a request reach a path
+  only through its `find`.
+- The pages share `web/trace.js` and `web/style.css`, and never use `innerHTML`. Everything on a page that
+  can call Claude says before how many calls it takes. `calls_per_question` of a new workflow tells it.
 - GEPA is the only optimizer. A new metric subclasses `Metric`.
 - Docstrings say why, in plain words. Type hints everywhere, mypy must pass.
 
@@ -93,7 +97,7 @@ uv run rag evaluate-retrieval --rerank cross-encoder     # free; `--rerank claud
 - `without_copies` must keep contradictions. Any difference in a number, a name or a "not" counts.
 - When the handbook grows, look at `results_per_search` again. With 4 results on 36 pages, the agent never
   got to see the table of roles, which was found at place 8. `rag traces ID` showed it at once.
-- Tests must set `Settings.traces`, or they write into the traces of the owner.
+- Tests must set `Settings.traces` and `Settings.evaluations`, or they write into the files of the owner.
 - The group of a question depends on its id. Check the groups before the first score, never after it.
 - Expected facts in `data/questions.json` match whole words. End one with `*` to accept other endings.
 - Source recall counts documents, not passages. It can be 1.0 while the needed passage is missing.

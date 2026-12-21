@@ -109,7 +109,7 @@ def test_other_websites_cannot_ask() -> None:
 
 
 def test_feedback_is_stored_with_its_trace(tmp_path: Path) -> None:
-    traces = TraceStore(tmp_path / "traces.db")
+    traces = TraceStore(tmp_path / "traces")
     traces.save(Trace("t1", datetime.now(), "standard", "q", "a", True, []))
     assistants: Any = {"standard": ScriptedAssistant()}
     app = create_web_app(assistants, "standard", traces=traces, roles=["medical"])
@@ -125,6 +125,31 @@ def test_feedback_is_stored_with_its_trace(tmp_path: Path) -> None:
     assert web.post("/api/feedback", json={"trace_id": "t1"}).status_code == 400
     plain = {"content-type": "text/plain"}
     assert web.post("/api/feedback", content="{}", headers=plain).status_code == 415
+
+
+def test_earlier_answers_can_be_read_again(tmp_path: Path) -> None:
+    traces = TraceStore(tmp_path)
+    stages: list[dict[str, Any]] = [{"id": 1, "technique": "search"}]
+    traces.save(Trace("t1", datetime(2026, 1, 15), "standard", "q", "a", True, stages))
+    app = create_web_app({"standard": ScriptedAssistant()}, "standard", traces=traces)  # type: ignore[dict-item]
+    web = TestClient(app, base_url="http://localhost")
+    (listed,) = web.get("/api/traces").json()
+    assert (listed["question"], listed["stages"]) == ("q", None)  # The list stays small.
+    assert listed["file"].endswith("_t1.json")
+    assert web.get("/api/traces/t1").json()["stages"] == stages
+    assert web.get("/api/traces/t2").status_code == 404
+    assert web.get("/api/traces?limit=x").status_code == 400
+
+
+@pytest.mark.parametrize("path", ["/", "/evaluation", "/history", "/style.css", "/trace.js"])
+def test_every_file_of_the_pages_is_served(path: str) -> None:
+    response = client().get(path)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-cache"
+
+
+def test_without_questions_there_is_nothing_to_evaluate() -> None:
+    assert client().get("/api/evaluation").status_code == 404
 
 
 def test_an_unknown_default_is_rejected() -> None:

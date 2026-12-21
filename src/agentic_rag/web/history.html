@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>History - agentic-rag</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="wide">
+<div id="chat">
+<header>
+  <h1>Calder Station handbook</h1>
+  <nav aria-label="Pages">
+    <a href="/">Chat</a>
+    <a href="/evaluation">Evaluation</a>
+    <a href="/history" aria-current="page">History</a>
+  </nav>
+</header>
+
+<main>
+  <p id="problem" class="problem" role="alert" hidden></p>
+  <form class="controls" id="filter">
+    <label>Search <input id="words" type="search" placeholder="Question or answer"></label>
+    <label>Show <select id="which">
+      <option value="">all answers</option>
+      <option value="bad">not helpful</option>
+      <option value="open">without an answer</option>
+      <option value="failed">failed or stopped</option>
+    </select></label>
+  </form>
+  <p id="count" class="quiet" role="status"></p>
+  <div id="traces"></div>
+  <button id="more" type="button" hidden>Load older ones</button>
+</main>
+</div>
+
+<aside id="panel" aria-label="How the answer was made">
+  <div class="top"><h2>Behind the answer</h2><button id="hide-panel" type="button">Close</button></div>
+  <p id="panel-hint" class="quiet">Choose “Show the steps” at an answer to see how it came about.</p>
+  <div id="trace"></div>
+</aside>
+
+<script type="module">
+import { $, add, getJson, moment, openStages, showFeedback } from "/trace.js";
+
+const PAGE = 100;
+let limit = PAGE;
+let traces = [];
+
+const TESTS = {
+  "": () => true,
+  bad: (trace) => trace.helpful === false,
+  open: (trace) => !trace.answered && !trace.error,
+  failed: (trace) => Boolean(trace.error),
+};
+
+function show() {
+  const words = $("words").value.trim().toLowerCase();
+  const found = traces.filter((trace) => TESTS[$("which").value](trace)
+    && `${trace.question} ${trace.answer} ${trace.comment}`.toLowerCase().includes(words));
+  $("count").textContent = traces.length ? `${found.length} of ${traces.length}` : "No answers yet. Ask something in the chat.";
+  $("traces").replaceChildren();
+  found.forEach(addTrace);
+}
+
+function addTrace(trace) {
+  const entry = add($("traces"), "details", "entry");
+  entry.id = trace.id;
+  const summary = add(entry, "summary");
+  const mark = trace.error ? "✗ failed" : !trace.answered ? "– open" : "✓ done";
+  add(summary, "span", trace.error ? "number wrong" : "number", mark);
+  add(summary, "span", "question", trace.question);
+  const opinion = trace.helpful === null ? "" : trace.helpful ? " 👍" : " 👎";
+  add(summary, "span", "quiet", moment(trace.asked_at) + opinion);
+  const list = add(entry, "dl");
+  const fact = (name, value) => { if (value) { add(list, "dt", "", name); add(list, "dd", "", value); } };
+  fact("Answer", trace.answer);
+  fact("Problem", trace.error);
+  fact("Workflow", trace.workflow);
+  fact("Asked as", trace.reader);
+  fact("Comment", trace.comment);
+  fact("File", trace.file);
+  const actions = add(entry, "div", "actions");
+  const button = add(actions, "button", "", "Show the steps");
+  button.addEventListener("click", () => attempt(async () => {
+    const { question, stages } = await getJson(`/api/traces/${trace.id}`);
+    openStages(question, stages);
+    history.replaceState(null, "", `#${trace.id}`);
+  }));
+  showFeedback(actions, trace.id, trace.helpful);
+}
+
+async function load() {
+  traces = await getJson(`/api/traces?limit=${limit}`);
+  $("more").hidden = traces.length < limit;
+  show();
+}
+
+async function attempt(action) {
+  $("problem").hidden = true;
+  try {
+    await action();
+  } catch (error) {
+    $("problem").textContent = error.message;
+    $("problem").hidden = false;
+  }
+}
+
+$("filter").addEventListener("submit", (event) => event.preventDefault());
+$("filter").addEventListener("input", show);
+$("more").addEventListener("click", () => { limit += PAGE; attempt(load); });
+
+attempt(async () => {
+  await load();
+  // An address such as /history#461aa35b opens that answer.
+  const wanted = location.hash.slice(1);
+  if (!wanted) return;
+  const { question, stages } = await getJson(`/api/traces/${encodeURIComponent(wanted)}`);
+  openStages(question, stages);
+  const entry = $(wanted);
+  if (entry) { entry.open = true; entry.scrollIntoView(); }
+});
+</script>
+</body>
+</html>

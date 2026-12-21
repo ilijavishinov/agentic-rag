@@ -1,7 +1,16 @@
 """Measuring answers and searches."""
 
-from agentic_rag.evaluation.cases import Case, Kind, Split, load_cases, split_cases
+from agentic_rag.evaluation.cases import (
+    Case,
+    Kind,
+    Part,
+    Split,
+    load_cases,
+    select_cases,
+    split_cases,
+)
 from agentic_rag.evaluation.evaluator import (
+    EvaluationStoppedError,
     Evaluator,
     Report,
     Row,
@@ -19,17 +28,25 @@ from agentic_rag.evaluation.metrics import (
     as_feedback,
     default_metric,
 )
+from agentic_rag.evaluation.service import EvaluationBusyError, EvaluationService
+from agentic_rag.evaluation.store import EvaluationPlan, EvaluationStore
 
 __all__ = [
     "Assessment",
     "Case",
     "CitationMetric",
     "CombinedMetric",
+    "EvaluationBusyError",
+    "EvaluationPlan",
+    "EvaluationService",
+    "EvaluationStoppedError",
+    "EvaluationStore",
     "Evaluator",
     "FactMetric",
     "JudgeMetric",
     "Kind",
     "Metric",
+    "Part",
     "Report",
     "Row",
     "SearchReport",
@@ -39,5 +56,6 @@ __all__ = [
     "default_metric",
     "evaluate_search",
     "load_cases",
+    "select_cases",
     "split_cases",
 ]

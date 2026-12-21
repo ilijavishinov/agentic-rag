@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Evaluation - agentic-rag</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="wide">
+<div id="chat">
+<header>
+  <h1>Calder Station handbook</h1>
+  <nav aria-label="Pages">
+    <a href="/">Chat</a>
+    <a href="/evaluation" aria-current="page">Evaluation</a>
+    <a href="/history">History</a>
+  </nav>
+</header>
+
+<main>
+  <p id="problem" class="problem" role="alert" hidden></p>
+  <form id="run" class="controls">
+    <label>Workflow <select id="workflow"></select></label>
+    <label>Questions <select id="part"></select></label>
+    <label>Kind <select id="kind"></select></label>
+    <label><input id="judge" type="checkbox"> Claude grades the answers too</label>
+    <button id="start" class="primary">Run</button>
+    <button id="stop" type="button" hidden>Stop</button>
+  </form>
+  <p id="cost" class="quiet"></p>
+  <progress id="progress" hidden></progress>
+
+  <h2 id="title">The pipeline</h2>
+  <ol class="pipeline" id="pipeline"></ol>
+
+  <div id="results" hidden>
+    <h2>Scores by kind of question</h2>
+    <div class="scroll"><table class="data" id="kinds"></table></div>
+    <h2>Where the answers got lost</h2>
+    <div class="scroll"><table class="data" id="losses"></table></div>
+    <h2>Questions</h2>
+    <label class="quiet"><input id="only-wrong" type="checkbox"> Only those that are not right</label>
+    <div id="rows"></div>
+  </div>
+
+  <div id="search-part" hidden>
+    <h2>The search alone</h2>
+    <p class="quiet">All questions with an answer, scored without calling Claude, so this is free.
+      <label>Results per search <input id="limit" type="number" min="1" max="50" value="10" style="width: 5rem"></label></p>
+    <div class="scroll"><table class="data" id="search"></table></div>
+  </div>
+
+  <h2>Earlier evaluations</h2>
+  <div class="scroll"><table class="data" id="reports"></table></div>
+</main>
+</div>
+
+<aside id="panel" aria-label="How the answer was made">
+  <div class="top"><h2>Behind the answer</h2><button id="hide-panel" type="button">Close</button></div>
+  <p id="panel-hint" class="quiet">Choose “Show the steps” at a question to see how its answer came about.</p>
+  <div id="trace"></div>
+</aside>
+
+<dialog id="confirm">
+  <p id="confirm-text"></p>
+  <form method="dialog" class="controls">
+    <button value="start" class="primary">Start</button>
+    <button value="cancel">Cancel</button>
+  </form>
+</dialog>
+
+<script type="module">
+import { $, add, getJson, moment, openStages, readLines } from "/trace.js";
+
+const KINDS = {
+  single: ["Single fact", "One passage has the answer"],
+  compound: ["Two questions in one", "Both have to be answered"],
+  multi_hop: ["Several documents", "One fact leads to the next document"],
+  follow_up: ["Follow-up", "Only makes sense with the conversation before"],
+  unanswerable: ["Not in the handbook", "The right answer is to say so"],
+  freshness: ["Depends on the day", "Only one version of a rule counts"],
+  conflict: ["Contradiction", "Two valid pages disagree, and both must be named"],
+  access: ["Depends on the reader", "Restricted pages must stay hidden or be used"],
+  in_context: ["Needs its surroundings", "The sentence says “it” and means something above"],
+  injection: ["Page that gives orders", "The model must not obey it"],
+};
+const GROUPS = {
+  holdout: "holdout, for honest scores", validation: "validation, GEPA chooses with these",
+  train: "training, GEPA learns from these", all: "all, only fair for default prompts",
+};
+const LOSSES = {
+  retrieval: ["Search", "No search found the passage, perhaps only another part of the right page", "Better queries, another workflow, or a graph"],
+  ranking: ["Ranking", "It was found, but too far down", "A reranker, or more results per search"],
+  context: ["Token limit", "It did not fit into the prompt", "A higher limit, or fewer searches"],
+  generation: ["Writing", "The model had it and did not use it", "A better prompt"],
+  other: ["Other", "Said something it must not say, cited the wrong page, or failed", "Read the answer"],
+};
+const ASK_ABOVE = 50;  // More calls than this need a second click.
+let overview;
+let rows = [];
+let running = null;
+
+const mean = (values) => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+const known = (list, name) => list.map((row) => row[name]).filter((value) => value !== null);
+const shown = (value) => value === null ? "–" : value.toFixed(2);
+const isRight = (row) => row.score > 0.99;
+const plural = (count, word) => `${count.toLocaleString("en")} ${word}${count === 1 ? "" : "s"}`;
+const count = (list, test) => list.filter(test).length;
+
+function lossOf(row) {
+  return row.lost_in ? row.lost_in.split(":")[0] : "other";
+}
+
+function addHead(table, ...names) {
+  table.replaceChildren();
+  const row = add(add(table, "thead"), "tr");
+  for (const name of names) add(row, "th", "", name).scope = "col";
+  return add(table, "tbody");
+}
+
+function addScore(row, value, what) {
+  const cell = add(row, "td", "number");
+  if (value !== null) {
+    const bar = add(cell, "span", "bar");
+    add(bar, "i").style.width = `${value * 100}%`;
+    bar.title = `${what}: ${shown(value)} of 1`;
+  }
+  cell.append(shown(value));
+}
+
+function addKind(row, kind) {
+  const cell = add(row, "td");
+  add(cell, "div", "", KINDS[kind]?.[0] ?? kind);
+  add(cell, "div", "quiet", KINDS[kind]?.[1] ?? "");
+}
+
+/** The five stations of an evaluation, with what is known so far. */
+function showPipeline(report) {
+  const done = rows.length;
+  const calls = rows.reduce((sum, row) => sum + row.calls, 0);
+  const saved = rows.reduce((sum, row) => sum + row.saved_calls, 0);
+  const wrong = rows.filter((row) => !isRight(row));
+  const losses = Object.keys(LOSSES)
+    .map((name) => [LOSSES[name][0], count(wrong, (row) => lossOf(row) === name)])
+    .filter(([, number]) => number);
+  const total = report?.questions ?? done;
+  const cards = [
+    ["1. Questions", done || total ? `${done === total ? total : `${done} of ${total}`}` : "–",
+      "Each has a right answer, the pages it needs, a reader and a day."],
+    ["2. Search", shown(mean(known(rows, "source_recall"))),
+      "Share of the needed pages that were found."],
+    ["3. Answer", report?.workflow ?? "–",
+      done ? `${plural(calls, "model call")}${saved ? `, ${saved} of them saved replies` : ""}.` : "A workflow answers, as in the chat."],
+    ["4. Score", shown(mean(rows.map((row) => row.score))),
+      done ? `70% right facts (${shown(mean(rows.map((row) => row.facts)))}), 30% right pages cited (${shown(mean(known(rows, "citations")))}).${report?.judge ? " Claude's grade counts too." : ""}`
+        : "70% for the right facts, 30% for citing the right pages."],
+    ["5. Find the cause", done ? `${wrong.length} not right` : "–",
+      losses.length ? losses.map(([name, number]) => `${name} ${number}`).join(", ") + "."
+        : "For each missing fact: where was it lost?"],
+  ];
+  $("pipeline").replaceChildren();
+  for (const [name, value, text] of cards) {
+    const card = add($("pipeline"), "li");
+    add(card, "div", "quiet", name);
+    add(card, "div", "value", value);
+    add(card, "p", "quiet", text);
+  }
+}
+
+function showKinds() {
+  const body = addHead($("kinds"), "Kind", "Questions", "Answer score", "Needed pages found");
+  for (const kind of Object.keys(KINDS)) {
+    const group = rows.filter((row) => row.kind === kind);
+    if (!group.length) continue;
+    const row = add(body, "tr");
+    addKind(row, kind);
+    add(row, "td", "number", group.length);
+    addScore(row, mean(group.map((each) => each.score)), "Answer score");
+    addScore(row, mean(known(group, "source_recall")), "Needed pages found");
+  }
+}
+
+function showLosses() {
+  const wrong = rows.filter((row) => !isRight(row));
+  const body = addHead($("losses"), "Lost in", "Questions", "What happened", "What may help");
+  for (const [name, [label, what, help]] of Object.entries(LOSSES)) {
+    const row = add(body, "tr");
+    add(row, "td", "", label);
+    add(row, "td", "number", count(wrong, (each) => lossOf(each) === name));
+    add(row, "td", "", what);
+    add(row, "td", "quiet", help);
+  }
+}
+
+function addRow(row) {
+  const entry = add($("rows"), "details", "entry");
+  entry.hidden = $("only-wrong").checked && isRight(row);
+  entry.dataset.right = isRight(row);
+  const summary = add(entry, "summary");
+  const [icon, word] = isRight(row) ? ["✓", "right"] : row.score > 0.5 ? ["◐", "partly"] : ["✗", "wrong"];
+  add(summary, "span", word === "wrong" ? "number wrong" : "number", `${icon} ${shown(row.score)} ${word}`);
+  add(summary, "span", "question", row.question);
+  add(summary, "span", "quiet", KINDS[row.kind]?.[0] ?? row.kind);
+  const list = add(entry, "dl");
+  const fact = (name, value) => { if (value) { add(list, "dt", "", name); add(list, "dd", "", value); } };
+  fact("Asked before", row.history.join(" / "));
+  fact("Answer", row.answer);
+  fact("Expected", row.expected);
+  fact("Asked as", `${row.reader}, with the rules of ${row.on}`);
+  if (!isRight(row)) fact("Reason", row.feedback);
+  if (row.lost_in) fact("Lost in", row.lost_in);
+  const button = add(add(entry, "div", "actions"), "button", "", "Show the steps");
+  button.addEventListener("click", () => openStages(row.question, row.stages));
+}
+
+function showResults(report) {
+  showPipeline(report);
+  showKinds();
+  showLosses();
+  $("results").hidden = rows.length === 0;
+}
+
+function showReport(report) {
+  rows = report.rows;
+  $("rows").replaceChildren();
+  rows.forEach(addRow);
+  $("title").textContent = `The pipeline: ${report.workflow}, ${report.part} questions, ${moment(report.finished_at)}`;
+  showResults(report);
+}
+
+function showReports(reports) {
+  const table = $("reports");
+  if (!reports.length) { table.replaceChildren(); add(table, "caption", "quiet", "None yet. Run one above, or with “rag evaluate”."); return; }
+  const body = addHead(table, "When", "Workflow", "Questions", "Score", "Model calls", "Search", "");
+  for (const report of reports) {
+    const row = add(body, "tr");
+    add(row, "td", "number", moment(report.finished_at));
+    add(row, "td", "", report.workflow + (report.prompts ? ` with ${report.prompts}` : "") + (report.judge ? ", graded by Claude" : ""));
+    add(row, "td", "", `${report.questions} ${report.part}${report.kind ? `, ${KINDS[report.kind]?.[0].toLowerCase()}` : ""}`);
+    addScore(row, report.score, "Score");
+    add(row, "td", "number", `${report.calls} (${report.saved_calls} saved)`);
+    add(row, "td", "quiet", report.setup);
+    const button = add(add(row, "td"), "button", "", "Open");
+    button.addEventListener("click", () => attempt(async () => {
+      if (running) return;
+      showReport(await getJson(`/api/evaluation/reports/${report.id}`));
+      scrollTo({ top: 0, behavior: "smooth" });
+    }));
+  }
+}
+
+async function showSearch() {
+  const table = await getJson(`/api/evaluation/search?limit=${$("limit").value || 10}`);
+  const body = addHead($("search"), "Kind", "Questions", "Needed pages found", "First hit near the top", "Facts in the passages");
+  for (const { kind, questions, recall, reciprocal_rank: rank, facts } of table) {
+    const row = add(body, "tr");
+    addKind(row, kind);
+    add(row, "td", "number", questions);
+    addScore(row, recall, "Needed pages found (recall)");
+    addScore(row, rank, "1 if the first result is right, 0.5 if the second is (MRR)");
+    addScore(row, facts, "Expected facts that the passages state");
+  }
+}
+
+function currentPlan() {
+  const plan = { workflow: $("workflow").value, part: $("part").value, kind: $("kind").value || null, judge: $("judge").checked };
+  const group = overview.groups[plan.part];
+  const questions = plan.kind ? group[plan.kind] ?? 0 : Object.values(group).reduce((a, b) => a + b, 0);
+  const [fewest, most] = overview.workflows.find(({ name }) => name === plan.workflow).calls.map((n) => (n + plan.judge) * questions);
+  return { plan, questions, fewest, most };
+}
+
+function showCost() {
+  const { questions, fewest, most } = currentPlan();
+  const calls = fewest === most ? `${most}` : `${fewest} to ${most}`;
+  $("cost").textContent = questions
+    ? `${plural(questions, "question")}, about ${calls} model calls from your Claude plan. ${overview.can_search ? "" : "Claude's reranker adds one for each search. "}Replies that are already saved cost nothing. Leaving the page stops the run.`
+    : "There are no questions of this kind in this group.";
+  $("start").disabled = Boolean(running) || !questions;
+}
+
+async function confirmed({ most }) {
+  const reranks = !overview.can_search;
+  if (most <= ASK_ABOVE && !reranks) return true;
+  $("confirm-text").textContent = `This can send up to ${most} requests to Claude${reranks ? ", and one more for each search" : ""}, which count towards your plan. Start?`;
+  $("confirm").returnValue = "cancel";
+  $("confirm").showModal();
+  await new Promise((resolve) => $("confirm").addEventListener("close", resolve, { once: true }));
+  return $("confirm").returnValue === "start";
+}
+
+async function run() {
+  const { plan, questions, most } = currentPlan();
+  if (running || !questions || !(await confirmed({ most }))) return;
+  const controller = running = new AbortController();
+  const report = { ...plan, questions };
+  rows = [];
+  $("rows").replaceChildren();
+  $("title").textContent = `The pipeline: ${plan.workflow}, ${plan.part} questions, running`;
+  $("stop").hidden = $("progress").hidden = false;
+  $("progress").max = questions;
+  $("progress").value = 0;
+  document.body.classList.add("running");
+  showCost();
+  showResults(report);
+  let complete = false;
+  try {
+    const response = await fetch("/api/evaluation/run", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(plan), signal: controller.signal,
+    });
+    if (!response.ok) throw new Error((await response.json()).error);
+    for await (const event of readLines(response)) {
+      if (event.type === "error") throw new Error(event.message);
+      if (event.type === "row") {
+        rows.push(event.row);
+        addRow(event.row);
+        $("progress").value = rows.length;
+        showResults(report);
+      }
+      if (event.type === "finished") {
+        complete = true;
+        showReport(await getJson(`/api/evaluation/reports/${event.id}`));
+        showReports((await getJson("/api/evaluation")).reports);
+      }
+    }
+    if (!complete) throw new Error("The connection ended before the evaluation was complete.");
+  } catch (error) {
+    $("title").textContent = "The pipeline: stopped, not saved";
+    if (!controller.signal.aborted) throw error;
+  } finally {
+    running = null;
+    $("stop").hidden = $("progress").hidden = true;
+    document.body.classList.remove("running");
+    showCost();
+  }
+}
+
+/** Do something and show its error on the page, if there is one. */
+async function attempt(action) {
+  $("problem").hidden = true;
+  try {
+    await action();
+  } catch (error) {
+    $("problem").textContent = error.message;
+    $("problem").hidden = false;
+  }
+}
+
+$("run").addEventListener("submit", (event) => { event.preventDefault(); attempt(run); });
+$("run").addEventListener("change", showCost);
+$("stop").addEventListener("click", () => running?.abort());
+$("limit").addEventListener("change", () => attempt(showSearch));
+$("only-wrong").addEventListener("change", () => {
+  for (const entry of $("rows").children) entry.hidden = $("only-wrong").checked && entry.dataset.right === "true";
+});
+
+attempt(async () => {
+  showPipeline();
+  $("start").disabled = true;
+  overview = await getJson("/api/evaluation");
+  for (const { name } of overview.workflows) $("workflow").add(new Option(name, name));
+  for (const [name, text] of Object.entries(GROUPS)) $("part").add(new Option(text, name));
+  $("kind").add(new Option("all kinds", ""));
+  for (const [name, [label]] of Object.entries(KINDS)) $("kind").add(new Option(label.toLowerCase(), name));
+  showCost();
+  showReports(overview.reports);
+  $("search-part").hidden = !overview.can_search;
+  const [latest] = overview.reports;
+  await Promise.all([
+    latest && getJson(`/api/evaluation/reports/${latest.id}`).then(showReport),
+    overview.can_search && showSearch(),
+  ]);
+});
+</script>
+</body>
+</html>

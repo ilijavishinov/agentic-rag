@@ -21,6 +21,10 @@ class StandardWorkflow(EvidenceWorkflow):
         super().__init__(parse_question, write_answer, context_tokens=context_tokens)
         self.search = search
 
+    @property
+    def calls_per_question(self) -> tuple[int, int]:
+        return 2, 2  # Parse and answer.
+
     def gather(self, question: ParsedQuestion, evidence: Evidence) -> None:
         for part in question.parts:
             evidence.add(part, self.search(query=SearchQuery(part, limit=self.search.limit)))

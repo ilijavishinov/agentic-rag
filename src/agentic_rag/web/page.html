@@ -5,128 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>agentic-rag</title>
 <link rel="icon" href="data:,">
-<style>
-  :root {
-    color-scheme: light dark;
-    --page: light-dark(#f6f7f8, #14181b);
-    --surface: light-dark(#ffffff, #1d2327);
-    --text: light-dark(#1b2428, #e3e8ea);
-    --quiet: light-dark(#5b686e, #97a4aa);
-    --line: light-dark(#d9dfe2, #333c41);
-    --accent: light-dark(#0b6477, #6cc3d5);
-    --on-accent: light-dark(#ffffff, #0d2329);
-    --problem: light-dark(#a32a1c, #f0978b);
-    --understand: light-dark(#8250a8, #c79be8);
-    --reason: light-dark(#a35a00, #f0b061);
-    --retrieve: light-dark(#0b6477, #6cc3d5);
-    --write: light-dark(#2f7a3d, #86cf93);
-    --model: light-dark(#5b686e, #97a4aa);
-  }
-  * { box-sizing: border-box; }
-  [hidden] { display: none !important; }
-  body {
-    margin: 0; min-height: 100dvh;
-    display: grid; grid-template-columns: minmax(0, 1fr) minmax(24rem, 32rem);
-    background: var(--page); color: var(--text);
-    font: 16px/1.55 system-ui, sans-serif;
-  }
-  #chat { min-height: 100dvh; display: flex; flex-direction: column; }
-  header, main, form { width: 100%; max-width: 46rem; margin: 0 auto; padding: 0 1.25rem; }
-  header { display: flex; flex-wrap: wrap; gap: .5rem 1rem; align-items: center; padding-block: 1rem; }
-  h1 { font-size: 1.05rem; margin: 0; flex: 1; white-space: nowrap; }
-  main { flex: 1; padding-bottom: 1.5rem; }
-  button, select, textarea { font: inherit; color: inherit; }
-  button, select {
-    background: var(--surface); border: 1px solid var(--line); border-radius: .4rem;
-    padding: .35rem .7rem; cursor: pointer;
-  }
-  button:disabled { opacity: .5; cursor: default; }
-  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  .quiet { color: var(--quiet); font-size: .875rem; }
-  #examples { display: grid; gap: .5rem; justify-items: start; }
-  #examples div { display: flex; flex-wrap: wrap; gap: .15rem .6rem; align-items: baseline; }
-  #examples button { text-align: left; }
-  article { padding: 1.25rem 0; border-top: 1px solid var(--line); }
-  article h2 { font-size: 1rem; margin: 0 0 .5rem; overflow-wrap: anywhere; }
-  details { color: var(--quiet); font-size: .875rem; }
-  summary { cursor: pointer; }
-  details ol { margin: .25rem 0; padding-left: 1.4rem; }
-  .answer { white-space: pre-wrap; overflow-wrap: anywhere; margin: .75rem 0; }
-  .marker { color: var(--accent); font-size: .85em; font-weight: 600; text-decoration: none; }
-  .sources { list-style: none; margin: 0; padding: 0; font-size: .875rem; }
-  .sources li:target { background: color-mix(in srgb, var(--accent) 18%, transparent); }
-  .problem { color: var(--problem); white-space: pre-wrap; overflow-wrap: anywhere; }
-  form {
-    position: sticky; bottom: 0; display: flex; gap: .5rem; align-items: end;
-    padding-block: .75rem 1rem; background: var(--page);
-  }
-  textarea {
-    flex: 1; min-width: 0; resize: none; field-sizing: content; max-height: 10rem;
-    padding: .55rem .7rem; background: var(--surface);
-    border: 1px solid var(--line); border-radius: .4rem;
-  }
-  input[type="date"], .feedback input {
-    font: inherit; color: inherit; background: var(--surface);
-    border: 1px solid var(--line); border-radius: .4rem; padding: .3rem .5rem;
-  }
-  .note { border-left: 3px solid var(--reason); padding-left: .7rem; margin: .75rem 0; font-size: .925rem; }
-  .feedback { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .75rem; font-size: .875rem; }
-  .feedback input { flex: 1; min-width: 10rem; }
-  .feedback [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
-
-  #panel {
-    position: sticky; top: 0; height: 100dvh; overflow-y: auto; padding: 1rem 1.25rem;
-    background: var(--surface); border-left: 1px solid var(--line); font-size: .875rem;
-  }
-  #panel h2 { font-size: 1rem; margin: 0; }
-  #panel h3 { font-size: .875rem; font-weight: 600; margin: .75rem 0 .25rem; overflow-wrap: anywhere; }
-  #panel .top { display: flex; justify-content: space-between; align-items: center; }
-  #show-panel, #hide-panel { display: none; }
-  .stages, .stages ol { list-style: none; margin: 0; padding: 0; }
-  .stages ol { margin-left: .4rem; padding-left: .8rem; border-left: 1px solid var(--line); }
-  .stage { --group: var(--model); padding: .3rem 0; }
-  .stage > details { color: inherit; font-size: inherit; }
-  .stage > details > summary { list-style: none; display: grid; grid-template-columns: auto 1fr auto; gap: 0 .5rem; }
-  .stage > details > summary::-webkit-details-marker { display: none; }
-  .stage > details > summary:hover .name { text-decoration: underline; }
-  .dot { width: .6rem; height: .6rem; margin-top: .42rem; border-radius: 50%; background: var(--group); }
-  .running > details .dot { animation: pulse 1s infinite alternate; }
-  .failed > details .dot { background: var(--problem); }
-  @keyframes pulse { to { opacity: .25; } }
-  @media (prefers-reduced-motion: reduce) { .running > details .dot { animation: none; opacity: .5; } }
-  .name { font-weight: 600; color: var(--group); }
-  .time { color: var(--quiet); font-variant-numeric: tabular-nums; }
-  .title, .result { grid-column: 2 / -1; overflow-wrap: anywhere; }
-  .title { font-style: italic; }
-  .result { color: var(--quiet); }
-  .more { margin: .35rem 0 .5rem 1.1rem; padding: .5rem .7rem; background: var(--page); border-radius: .4rem; }
-  .more p { margin: 0 0 .4rem; }
-  .more dl { margin: 0; }
-  .more dt { color: var(--quiet); margin-top: .35rem; }
-  .more dd { margin: 0; overflow-wrap: anywhere; }
-  .more pre { margin: 0; max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .75rem; }
-  .more table { border-collapse: collapse; width: 100%; }
-  .more td { padding: .1rem .5rem .1rem 0; vertical-align: top; overflow-wrap: anywhere; }
-  .more td:last-child { text-align: right; padding-right: 0; white-space: nowrap; font-variant-numeric: tabular-nums; }
-  @media (max-width: 68rem) {
-    body { display: block; }
-    #show-panel, #hide-panel { display: inline-block; }
-    #panel { display: none; position: fixed; inset: 0 0 0 auto; width: min(100%, 32rem); z-index: 1; }
-    #panel.open { display: block; }
-  }
-  form button { padding: .55rem 1.1rem; background: var(--accent); color: var(--on-accent); border-color: transparent; }
-</style>
+<link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <div id="chat">
 <header>
   <h1>Calder Station handbook</h1>
-  <label class="quiet">Workflow <select id="workflow"></select></label>
-  <button id="reset" type="button">New conversation</button>
+  <nav aria-label="Pages">
+    <a href="/" aria-current="page">Chat</a>
+    <a href="/evaluation">Evaluation</a>
+    <a href="/history">History</a>
+  </nav>
   <button id="show-panel" type="button">Show the steps</button>
-  <div class="quiet" style="flex-basis: 100%; display: flex; flex-wrap: wrap; gap: .5rem 1rem">
+  <div class="quiet" style="flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem">
+    <label>Workflow <select id="workflow"></select></label>
     <label>Asking as <select id="role"><option value="">everyone</option></select></label>
     <label>With the rules of <input id="day" type="date" title="Empty means today"></label>
+    <button id="reset" type="button">New conversation</button>
   </div>
   <div id="hint" class="quiet" style="flex-basis: 100%"></div>
 </header>
@@ -144,7 +39,7 @@
   <div id="conversation"></div>
 </main>
 
-<form>
+<form id="ask">
   <textarea id="question" rows="1" aria-label="Question" placeholder="Your question" autofocus></textarea>
   <button id="send">Ask</button>
 </form>
@@ -157,24 +52,17 @@
 </aside>
 
 <script type="module">
+import { $, add, createTrace, readLines, showFeedback, showTrace } from "/trace.js";
+
 const HINTS = {
   "standard": "Searches once, then answers.",
   "two-pass": "Searches broadly, then again inside the documents it picked.",
   "multi-hop": "Plans, searches and checks in a loop until the evidence is enough.",
   "agent": "The model decides what to look up and when it is done.",
 };
-const $ = (id) => document.getElementById(id);
-const form = document.querySelector("form");
+const form = $("ask");
 let turns = [];         // What the server needs to understand a follow-up question.
 let running = null;     // The AbortController of the question being answered.
-
-function add(parent, tag, className = "", text = "") {
-  const element = document.createElement(tag);
-  element.className = className;
-  element.textContent = text;
-  parent.append(element);
-  return element;
-}
 
 /** Write the answer with each [n] as a link to its source. Never uses innerHTML. */
 function showAnswer(target, answer, prefix) {
@@ -187,129 +75,6 @@ function showAnswer(target, answer, prefix) {
     link.href = `#${prefix}-${number}`;
     link.title = sources.get(number);
   }
-}
-
-const LABELS = {
-  original: "Original question", rewritten: "Rewritten question", parts: "Searched as",
-  words: "Words", weights: "Weights of the lists", required_words: "Required words",
-  only_in: "Only in these documents", candidates: "Candidates", results: "Results",
-  need_another_role: "Passages that need another role", not_valid_on_this_day: "Passages that do not count on this day",
-  before: "Before", after: "After", sent: "Sent to the model", left_out: "Left out, over the limit",
-  neutralized: "Contains text that looked like an order or a tag, made harmless",
-  cited: "Cited", removed: "Removed numbers", saved_reply: "Saved reply, not sent again",
-  cost_usd: "Cost in dollars", tokens_in: "Tokens in", tokens_out: "Tokens out",
-  facts: "Matching facts", offered: "Offered", picked: "Picked", searches: "Next searches",
-};
-const isEmpty = (value) => value === "" || value == null || (Array.isArray(value) && !value.length);
-const asText = (value) =>
-  typeof value === "boolean" ? (value ? "yes" : "no")
-  : Array.isArray(value) ? value.map(asText).join(", ")
-  : typeof value === "object" ? Object.values(value).filter((v) => !isEmpty(v)).map(asText).join(" · ")
-  : String(value);
-
-const duration = (seconds) =>
-  seconds >= 0.1 ? `${seconds.toFixed(1)} s` : seconds >= 0.001 ? `${Math.round(seconds * 1000)} ms` : "< 1 ms";
-
-/** One entry of a stage: passages as a table, prompts as text, the rest as a line. */
-function showDetail(list, name, value) {
-  add(list, "dt", "", LABELS[name] ?? name[0].toUpperCase() + name.slice(1).replaceAll("_", " "));
-  const target = add(list, "dd");
-  if (name === "prompt" || name === "reply") {
-    add(target, "pre", "", value).tabIndex = 0;
-  } else if (Array.isArray(value) && value[0]?.source) {
-    const table = add(target, "table");
-    for (const { number, id, source, score } of value) {
-      const row = add(table, "tr");
-      if (number) add(row, "td", "", `[${number}]`);
-      add(row, "td", "", source).title = id;
-      add(row, "td", "", score ?? "");
-    }
-  } else if (Array.isArray(value)) {
-    for (const item of value) add(target, "div", "", asText(item));
-  } else {
-    target.textContent = asText(value);
-  }
-}
-
-/** The steps of one answer as a tree. Each step arrives twice: when it starts and when it ends. */
-function createTrace(question) {
-  const root = document.createElement("section");
-  add(root, "h3", "", question);
-  const totals = add(root, "p", "quiet", "Starting…");
-  const top = add(root, "ol", "stages");
-  const views = new Map();
-  const calls = new Map();
-  const used = new Set();
-
-  function create(stage) {
-    const item = add(views.get(stage.parent)?.children ?? top, "li", "stage");
-    item.style.setProperty("--group", `var(--${stage.group})`);
-    const details = add(item, "details");
-    const summary = add(details, "summary");
-    add(summary, "span", "dot");
-    add(summary, "span", "name", stage.label);
-    const view = {
-      item, time: add(summary, "span", "time"), title: add(summary, "span", "title"),
-      result: add(summary, "span", "result"), more: add(details, "div", "more"),
-      children: add(item, "ol"),
-    };
-    views.set(stage.id, view);
-    return view;
-  }
-  function update(stage) {
-    const view = views.get(stage.id) ?? create(stage);
-    view.item.className = `stage ${stage.state}`;
-    view.title.textContent = stage.title;
-    view.result.textContent = stage.state === "running" ? "" : stage.summary;
-    view.time.textContent = stage.state === "running" ? "…" : duration(stage.seconds);
-    view.more.replaceChildren();
-    add(view.more, "p", "", stage.explanation);
-    const list = add(view.more, "dl");
-    for (const [name, value] of Object.entries(stage.details)) {
-      if (!isEmpty(value)) showDetail(list, name, value);
-    }
-    if (stage.group === "model") calls.set(stage.id, stage.details); else used.add(stage.label);
-    const saved = [...calls.values()].filter((call) => call.saved_reply && "tokens_in" in call).length;
-    const tokens = [...calls.values()].reduce((sum, c) => sum + (c.tokens_in ?? 0) + (c.tokens_out ?? 0), 0);
-    totals.textContent = `${calls.size} model ${calls.size === 1 ? "call" : "calls"}`
-      + (saved ? ` (${saved} saved)` : "") + `, ${tokens.toLocaleString("en")} tokens, ${used.size} techniques`;
-  }
-  return { root, update };
-}
-
-function showTrace(trace) {
-  $("panel-hint").hidden = true;
-  $("trace").replaceChildren(trace.root);
-}
-
-function showFeedback(article, traceId) {
-  const box = add(article, "div", "feedback");
-  const good = add(box, "button", "", "👍 Helpful");
-  const bad = add(box, "button", "", "👎 Not helpful");
-  const status = document.createElement("span");
-  status.setAttribute("role", "status");
-  const comment = document.createElement("input");
-  comment.placeholder = "What was wrong? (optional, Enter to send)";
-  comment.setAttribute("aria-label", "What was wrong?");
-  comment.maxLength = 2000;
-  comment.hidden = true;
-  box.append(comment, status);
-
-  async function send(helpful) {
-    const response = await fetch("/api/feedback", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ trace_id: traceId, helpful, comment: helpful ? "" : comment.value }),
-    }).catch(() => null);
-    status.textContent = response?.ok ? "Saved" : "Could not be saved";
-    if (!response?.ok) return;
-    good.setAttribute("aria-pressed", helpful);
-    bad.setAttribute("aria-pressed", !helpful);
-    comment.hidden = helpful;
-  }
-  good.addEventListener("click", () => send(true));
-  bad.addEventListener("click", () => send(false));
-  comment.addEventListener("keydown", (event) => { if (event.key === "Enter") send(false); });
 }
 
 function showExchange(question) {
@@ -361,15 +126,6 @@ function showExchange(question) {
       add(article, "p", "problem", message).setAttribute("role", "alert");
     },
   };
-}
-
-async function* readLines(response) {
-  let rest = "";
-  for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
-    const lines = (rest + chunk).split("\n");
-    rest = lines.pop();
-    yield* lines.filter(Boolean).map((line) => JSON.parse(line));
-  }
 }
 
 const currentReader = () => `${$("role").value}|${$("day").value}`;
@@ -464,8 +220,6 @@ function changeReader() {
 }
 $("role").addEventListener("change", changeReader);
 $("day").addEventListener("change", changeReader);
-$("show-panel").addEventListener("click", () => $("panel").classList.add("open"));
-$("hide-panel").addEventListener("click", () => $("panel").classList.remove("open"));
 
 async function loadWorkflows() {
   const { names, default: preferred, roles } = await (await fetch("/api/workflows")).json();

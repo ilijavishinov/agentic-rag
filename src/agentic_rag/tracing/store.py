@@ -1,37 +1,19 @@
-"""Keeping traces and the opinions about them, in one SQLite file."""
+"""Keeping traces and the opinions about them, as files that a person can read."""
 
 from __future__ import annotations
 
-import json
+import logging
 import secrets
-import sqlite3
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
+from itertools import islice, takewhile
 from pathlib import Path
 from typing import Any
 
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS traces (
-    id TEXT PRIMARY KEY,
-    asked_at TEXT NOT NULL,
-    workflow TEXT NOT NULL,
-    question TEXT NOT NULL,
-    answer TEXT NOT NULL,
-    answered INTEGER NOT NULL,
-    error TEXT NOT NULL,
-    reader TEXT NOT NULL,
-    stages TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS feedback (
-    trace_id TEXT PRIMARY KEY REFERENCES traces(id),
-    given_at TEXT NOT NULL,
-    helpful INTEGER NOT NULL,
-    comment TEXT NOT NULL
-);
-"""
+from agentic_rag.records import RecordFolder
 
+logger = logging.getLogger(__name__)
 
 STOPPED = "Stopped, because nobody was waiting for the answer any more"
 """The error of a run that ended because the reader left. Not a problem of the answer."""
@@ -60,80 +42,58 @@ def new_trace_id() -> str:
 
 
 class TraceStore:
-    """Opens the file for each operation, because every question runs in a thread of its own.
+    """One readable file per question, for example `2026-01-15_14-03-59_461aa35b.json`.
 
-    A trace holds questions, answers and whole prompts, also from restricted documents. The file is
-    as confidential as the most confidential document.
+    A trace holds questions, answers and whole prompts, also from restricted documents. The folder
+    is as confidential as the most confidential document.
     """
 
-    def __init__(self, path: Path) -> None:
-        self._path = path
+    def __init__(self, folder: Path) -> None:
+        self._files = RecordFolder(folder)
 
     def save(self, trace: Trace) -> None:
-        with self._transaction() as connection:
-            connection.execute(
-                "INSERT INTO traces VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    trace.id,
-                    trace.asked_at.isoformat(timespec="seconds"),
-                    trace.workflow,
-                    trace.question,
-                    trace.answer,
-                    trace.answered,
-                    trace.error,
-                    trace.reader,
-                    json.dumps(trace.stages, ensure_ascii=False),
-                ),
-            )
+        record = asdict(trace) | {"asked_at": trace.asked_at.isoformat()}
+        record["stages"] = record.pop("stages")  # The long part comes last in the file.
+        self._files.write(trace.id, trace.asked_at, record)
 
     def rate(self, trace_id: str, helpful: bool, comment: str = "") -> bool:
         """Returns `False` if there is no such trace. A second opinion replaces the first."""
-        now = datetime.now().isoformat(timespec="seconds")
-        with self._transaction() as connection:
-            known = connection.execute("SELECT 1 FROM traces WHERE id = ?", (trace_id,)).fetchone()
-            if known:
-                connection.execute(
-                    "INSERT OR REPLACE INTO feedback VALUES (?, ?, ?, ?)",
-                    (trace_id, now, helpful, comment),
-                )
-        return known is not None
+        trace = self.get(trace_id)
+        if trace is None:
+            return False
+        self.save(replace(trace, helpful=helpful, comment=comment))
+        return True
 
     def get(self, trace_id: str) -> Trace | None:
-        return next(self._select("WHERE traces.id = ?", trace_id), None)
+        path = self._files.find(trace_id)
+        record = self._files.read(path) if path else None
+        return _to_trace(record) if record else None
+
+    def path(self, trace_id: str) -> Path | None:
+        """The file of a trace, to open it in an editor."""
+        return self._files.find(trace_id)
 
     def recent(self, limit: int = 20) -> list[Trace]:
-        return list(self._select("ORDER BY asked_at DESC, traces.rowid DESC LIMIT ?", limit))
+        return list(islice(self._all(), limit))
 
     def since(self, days: int) -> list[Trace]:
-        start = (datetime.now() - timedelta(days=days)).isoformat(timespec="seconds")
-        return list(self._select("WHERE asked_at >= ? ORDER BY asked_at", start))
+        """Oldest first."""
+        start = datetime.now() - timedelta(days=days)
+        return list(takewhile(lambda trace: trace.asked_at >= start, self._all()))[::-1]
 
-    def _select(self, condition: str, value: str | int) -> Iterator[Trace]:
-        with self._transaction() as connection:
-            rows = connection.execute(
-                f"""SELECT id, asked_at, workflow, question, answer, answered, stages, error,
-                           reader, helpful, comment
-                    FROM traces LEFT JOIN feedback ON trace_id = id {condition}""",
-                (value,),
-            ).fetchall()
-        for row in rows:
-            yield Trace(
-                id=row[0],
-                asked_at=datetime.fromisoformat(row[1]),
-                workflow=row[2],
-                question=row[3],
-                answer=row[4],
-                answered=bool(row[5]),
-                stages=json.loads(row[6]),
-                error=row[7],
-                reader=row[8],
-                helpful=None if row[9] is None else bool(row[9]),
-                comment=row[10] or "",
-            )
+    def _all(self) -> Iterator[Trace]:
+        """Newest first, without files that somebody changed into something else."""
+        traces = (_to_trace(record) for _, record in self._files.newest())
+        return (trace for trace in traces if trace is not None)
 
-    @contextmanager
-    def _transaction(self) -> Iterator[sqlite3.Connection]:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(sqlite3.connect(self._path)) as connection, connection:
-            connection.executescript(_SCHEMA)
-            yield connection
+
+def _to_trace(record: dict[str, Any]) -> Trace | None:
+    try:
+        fields: dict[str, Any] = {
+            **record,
+            "asked_at": datetime.fromisoformat(record["asked_at"]),
+        }
+        return Trace(**fields)
+    except (KeyError, TypeError, ValueError):
+        logger.warning("Skipping the trace %s, its file is incomplete", record.get("id"))
+        return None

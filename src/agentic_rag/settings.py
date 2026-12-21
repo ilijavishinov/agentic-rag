@@ -35,7 +35,8 @@ class Settings:
     prompts: Path = Path("prompts")
     lightrag: Path = Path("data/lightrag")
     local_models: Path = Path("data/models")
-    traces: Path = Path("data/traces.db")
+    traces: Path = Path("data/traces")
+    evaluations: Path = Path("data/evaluations")
 
     model: str = "claude-sonnet-5-5"
 

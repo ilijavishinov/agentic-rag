@@ -102,7 +102,7 @@ and without one, reporting does nothing.
 ```text
    stage(...) in every part ──► Recorder ──► StageChanged ──► the panel on the page, live
                                     │
-                                    └──► TraceStore ◄── thumbs up or down ──► rag review
+                                    └──► TraceStore ◄── thumbs up or down ──► History, rag review
 ```
 
 Model calls are reported by a DSPy callback, so that calls which DSPy makes on its own are included too.
@@ -111,6 +111,11 @@ marks the real requests.
 
 `rag evaluate` uses the same stages to say where a missing fact got lost: never found, ranked too low, cut
 by the budget, or ignored by the model. Each of these needs a different repair.
+
+Traces and evaluation reports are JSON files, one each, written by `RecordFolder`. A database would be
+faster, but nobody can open it in an editor or search it with `grep`. The time comes first in the name, so
+sorting the names sorts the answers. A file gets its name only when it is complete, and a damaged one is
+skipped.
 
 ## The graph
 
@@ -174,10 +179,11 @@ the current run in a context variable. `test_a_copied_agent_uses_its_own_prompts
 engine. The effort level is therefore part of the name. Otherwise a high-effort request could get
 a cached low-effort reply.
 
-## The web page
+## The web pages
 
 `web/server.py` turns the events of `Assistant.stream` into one JSON object per line, and
-`web/page.html` draws them. There is no build step and no JavaScript library. The server keeps no
+`web/page.html` draws them. `web/trace.js` draws the steps of an answer, on this page and on those for
+evaluating and for earlier answers. There is no build step and no JavaScript library. The server keeps no
 conversation: the page sends the earlier turns with each question, as `rag chat` does in memory. When
 another role or day is chosen, the page forgets the earlier turns, or an answer for the doctor would be
 part of the next prompt for everyone.
@@ -190,6 +196,11 @@ When the browser leaves, the remaining model calls would still cost something. P
 thread of a workflow from the outside, so `stopping.py` gives the run a signal, and the engine checks
 it before and during each call. `Assistant` reads DSPy's stream to the end in a task of its own,
 because a stream that is closed halfway leaves its thread waiting forever.
+
+`EvaluationService` runs evaluations for the page. `Evaluator` tells it about each question as soon as it
+is scored, from the threads of `dspy.Evaluate`, and the service passes that on in the same format. Only
+one evaluation runs at a time. A run that was left keeps no report, because a score of half the questions
+would look like a score of all. Its replies are in DSPy's cache, so the next run continues for free.
 
 ## How the whole system is tested
 

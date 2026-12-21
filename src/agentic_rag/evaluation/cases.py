@@ -84,6 +84,15 @@ def load_cases(path: Path) -> list[Case]:
     return cases
 
 
+class Part(StrEnum):
+    """The groups that can be chosen by name."""
+
+    TRAIN = "train"
+    VALIDATION = "validation"
+    HOLDOUT = "holdout"
+    ALL = "all"
+
+
 @dataclass(frozen=True, slots=True)
 class Split:
     train: tuple[Case, ...]
@@ -111,3 +120,9 @@ def split_cases(
         group = 0 if position < train else 1 if position < train + validation else 2
         groups[group].append(case)
     return Split(*(tuple(group) for group in groups))
+
+
+def select_cases(cases: Sequence[Case], part: Part, kind: Kind | None = None) -> list[Case]:
+    """The questions of one group, or only those of one kind in it."""
+    group = cases if part == Part.ALL else getattr(split_cases(cases), part)
+    return [case for case in group if kind in (None, case.kind)]

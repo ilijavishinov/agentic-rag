@@ -93,6 +93,14 @@ class Workflow(dspy.Module):  # type: ignore[misc]
         super().load_state({**state, **kept}, **options)
 
     @property
+    def calls_per_question(self) -> tuple[int, int]:
+        """The fewest and the most model calls, without a reranker and without repeated requests.
+
+        For telling somebody what a run may cost before it starts.
+        """
+        raise NotImplementedError
+
+    @property
     def answer_predictor(self) -> Any | None:
         """The predictor whose `answer` field can be streamed to the user, if there is one."""
         return None

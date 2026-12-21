@@ -91,7 +91,7 @@ def trace(name: str, **changes: Any) -> Trace:
 
 
 def test_traces_and_opinions_are_kept(tmp_path: Path) -> None:
-    store = TraceStore(tmp_path / "new" / "traces.db")
+    store = TraceStore(tmp_path / "new" / "traces")
     old = trace("old", asked_at=datetime.now() - timedelta(days=30))
     full = trace("full", stages=[{"id": 1, "summary": "é"}], reader="medical on 2026-01-15")
     for each in (old, full):
@@ -110,8 +110,36 @@ def test_traces_and_opinions_are_kept(tmp_path: Path) -> None:
     assert store.get("nothing") is None
 
 
+def test_a_trace_is_a_file_that_a_person_can_read(tmp_path: Path) -> None:
+    store = TraceStore(tmp_path)
+    store.save(trace("abc", asked_at=datetime(2026, 1, 15, 14, 3, 59), question="Où est Mara?"))
+    path = store.path("abc")
+    assert path is not None and path.name == "2026-01-15_14-03-59_abc.json"
+    assert "Où est Mara?" in path.read_text()
+    store.rate("abc", helpful=False, comment="Wrong pier")
+    assert len(list(tmp_path.iterdir())) == 1  # The opinion goes into the same file.
+    assert "Wrong pier" in path.read_text()
+
+
+def test_a_damaged_file_does_not_hide_the_others(tmp_path: Path) -> None:
+    store = TraceStore(tmp_path)
+    store.save(trace("fine"))
+    (tmp_path / "2026-01-01_00-00-00_half.json").write_text('{"id": "half"')
+    (tmp_path / "2026-01-01_00-00-00_other.json").write_text('{"id": "other"}')
+    assert [each.id for each in store.recent()] == ["fine"]
+    assert store.get("half") is None and store.get("other") is None
+
+
+@pytest.mark.parametrize("name", ["*", "../secret", "", "a/b", "[a-z]"])
+def test_an_id_cannot_reach_other_files(tmp_path: Path, name: str) -> None:
+    (tmp_path / "2026-01-01_00-00-00_secret.json").write_text("{}")
+    store = TraceStore(tmp_path / "traces")
+    store.save(trace("fine"))
+    assert store.path(name) is None
+
+
 def test_answers_can_be_saved_from_many_threads(tmp_path: Path) -> None:
-    store = TraceStore(tmp_path / "traces.db")
+    store = TraceStore(tmp_path / "traces")
     threads = [threading.Thread(target=store.save, args=(trace(str(n)),)) for n in range(8)]
     for thread in threads:
         thread.start()

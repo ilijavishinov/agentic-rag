@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -58,6 +59,7 @@ def real_claude(request: pytest.FixtureRequest) -> bool:
 def project(tmp_path_factory: pytest.TempPathFactory, real_claude: bool) -> Project:
     folder = tmp_path_factory.mktemp("project")
     shutil.copytree(TESTS.parent / "data/handbook", folder / "data/handbook")
+    shutil.copy(TESTS.parent / "data/questions.json", folder / "data")
     # A cache of its own. Otherwise the stand-in's replies would later be served as Claude's.
     environment = os.environ | {"DSPY_CACHEDIR": str(folder / "cache")}
     if not real_claude:
@@ -257,6 +259,58 @@ def test_a_complaint_reaches_the_review(page: Page, project: Project) -> None:
             break
         time.sleep(0.1)
     assert "I wanted the thickness in feet" in review
+
+
+def test_an_earlier_answer_can_be_opened_again(page: Page) -> None:
+    finished(ask(page, "How thick must the ice runway be?", "standard"))
+    page.get_by_role("link", name="History").click()
+    page.get_by_label("Search").fill("ICE RUNWAY")
+    entry = page.locator(".entry").first
+    entry.locator("summary").click()
+    expect(entry).to_contain_text("1.2")
+    expect(entry).to_contain_text(re.compile(r"data/traces/.+\.json"))
+    entry.get_by_role("button", name="Show the steps").click()
+    expect(page.locator("#trace")).to_contain_text("BM25 keyword search")
+    page.reload()  # The address now leads to this answer.
+    expect(page.locator("#trace")).to_contain_text("BM25 keyword search")
+    page.get_by_label("Search").fill("no such words")
+    expect(page.locator(".entry")).to_have_count(0)
+
+
+def test_an_evaluation_runs_live_and_can_be_opened_again(page: Page) -> None:
+    page.get_by_role("link", name="Evaluation").click()
+    expect(page.locator("#search")).to_contain_text("Contradiction")  # Scored without asking.
+    page.get_by_label("Workflow").select_option("standard")
+    page.get_by_label("Kind").select_option("single")
+    expect(page.locator("#cost")).to_contain_text("3 questions, about 6 model calls")
+    page.get_by_role("button", name="Run", exact=True).click()
+    expect(page.locator("#title")).to_contain_text("standard, holdout", timeout=ANSWER_TIMEOUT)
+    expect(page.locator("#pipeline li")).to_have_count(5)
+    expect(page.locator("#rows .entry")).to_have_count(3)
+    expect(page.locator("#kinds")).to_contain_text("Single fact")
+
+    runway = page.locator("#rows .entry", has_text="How thick must the ice runway be?")
+    # Right, but the stand-in always cites one source that does not exist, which costs points.
+    expect(runway).to_contain_text("0.85 partly")
+    runway.locator("summary").click()
+    runway.get_by_role("button", name="Show the steps").click()
+    expect(page.locator("#trace")).to_contain_text("Answer generation")
+
+    page.reload()  # The last report is there without running anything.
+    expect(page.locator("#title")).to_contain_text("standard, holdout")
+    expect(page.locator("#reports tbody tr")).to_have_count(1)
+
+
+def test_an_expensive_evaluation_asks_first(page: Page, project: Project) -> None:
+    page.get_by_role("link", name="Evaluation").click()
+    page.get_by_label("Workflow").select_option("agent")
+    calls = project.folder / "calls.txt"
+    before = len(calls.read_text()) if calls.exists() else 0
+    page.get_by_role("button", name="Run", exact=True).click()
+    expect(page.get_by_role("dialog")).to_contain_text("up to 350 requests")
+    page.get_by_role("button", name="Cancel").click()
+    expect(page.locator("#title")).not_to_contain_text("running")
+    assert (len(calls.read_text()) if calls.exists() else 0) == before
 
 
 def test_the_command_line_answers_too(project: Project) -> None:

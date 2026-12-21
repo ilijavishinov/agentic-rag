@@ -38,6 +38,10 @@ class TwoPassWorkflow(EvidenceWorkflow):
         self._fusion = fusion or ReciprocalRankFusion()
         self._first_pass_limit = first_pass_limit
 
+    @property
+    def calls_per_question(self) -> tuple[int, int]:
+        return 3, 3  # Parse, pick and answer.
+
     def gather(self, question: ParsedQuestion, evidence: Evidence) -> None:
         for part in question.parts:
             broad = self.search(query=SearchQuery(part, limit=self._first_pass_limit))

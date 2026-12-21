@@ -166,7 +166,7 @@ reranker.
 | Text is not an order | Passages are marked as quotes and cannot close their own tag. | `rag ask "What did visitors write about the runway?"` |
 | Summaries | Claude writes one line about each piece, only for the search. Off by default, one call per page. | `rag ingest --summaries` |
 | Embedder check | An index from another embedder is refused instead of returning wrong passages. | |
-| Traces and feedback | Every answer keeps its steps. A thumbs-down on the page is attached to them. | `rag traces`, `rag review` |
+| Traces and feedback | Every answer keeps its steps in a file. A thumbs-down on the page is added to it. | "History" on the web page, `rag traces`, `rag review` |
 
 A page says who may read it and when it counts in a few lines at its top:
 
@@ -181,6 +181,29 @@ access: medical
 **This is not a login.** `--as` and the menu on the page let everybody choose a role, to show what the
 filter does. A real server has to take the roles from the login.
 
+## Earlier answers
+
+Every question, from the page or the command line, leaves one readable JSON file with its answer, all
+steps and the complete prompts:
+
+```text
+data/traces/2026-01-15_14-03-59_461aa35b.json
+```
+
+"History" on the web page lists them, searches in them and opens the steps of any answer again. An address
+such as `/history#461aa35b` leads to one of them. On the command line, use `rag traces` and
+`rag traces 461aa35b`. Delete a file to forget an answer.
+
+## Evaluation on the page
+
+"Evaluation" on the web page shows the pipeline from the questions to the score. Choose a workflow and a
+group, and each question appears as soon as it is scored, with its answer, the expected one, the reason for
+the score and where a missing fact got lost. "Show the steps" opens everything behind an answer. The page
+says how many model calls a run takes, and asks again above 50. Leaving the page stops the run.
+
+The search alone is scored without a model, so the page always shows it. Finished reports are kept in
+`data/evaluations/`, one file each, also those of `rag evaluate`.
+
 ## Commands
 
 | Command | What it does | Uses the model |
@@ -188,13 +211,13 @@ filter does. A real server has to take the roles from the login.
 | `rag ingest` | updates the index, only for changed documents | only with `--summaries` |
 | `rag build-graph` | updates the graph, only for changed documents | yes |
 | `rag search "ice runway"` | shows what the retriever finds | no |
-| `rag traces`, `rag traces ID` | lists the last answers, or shows every step of one | no |
+| `rag traces`, `rag traces ID` | lists the last answers, or shows every step of one and its file | no |
 | `rag review` | shows what went wrong in the last 7 days, complaints first | no |
 | `rag evaluate-retrieval` | scores the search alone | only with `--rerank claude` |
 | `rag prompts -w agent` | shows the prompt of every step | no |
 | `rag ask "..." -w multi-hop` | answers one question and shows the steps | yes |
 | `rag chat` | keeps a conversation, with follow-up questions | yes |
-| `rag serve` | the same as a web page on localhost, `--port` changes the port | yes |
+| `rag serve` | web pages on localhost for asking, evaluating and earlier answers, `--port` changes the port | yes |
 | `rag evaluate -w standard` | scores the answers on the holdout questions | yes |
 | `rag optimize -w standard` | improves the prompts with GEPA and saves them as JSON | yes, a lot |
 
@@ -235,7 +258,9 @@ run with a budget of 40 sent 73 requests in about 80 seconds.
 | Multi-hop, two-pass, ReAct agent | [multi_hop.py](src/agentic_rag/workflows/multi_hop.py), [two_pass.py](src/agentic_rag/workflows/two_pass.py), [agent.py](src/agentic_rag/workflows/agent.py) |
 | Streaming tokens and progress | [assistant.py](src/agentic_rag/assistant.py) |
 | Stopping a run when the reader leaves | [stopping.py](src/agentic_rag/stopping.py) |
-| The same stream over HTTP, and the page that shows it | [web/server.py](src/agentic_rag/web/server.py), [web/page.html](src/agentic_rag/web/page.html) |
+| The same stream over HTTP, and the pages that show it | [web/server.py](src/agentic_rag/web/server.py), [web/page.html](src/agentic_rag/web/page.html), [web/trace.js](src/agentic_rag/web/trace.js) |
+| Evaluating live, one question after the other | [evaluation/service.py](src/agentic_rag/evaluation/service.py), [web/evaluation.html](src/agentic_rag/web/evaluation.html) |
+| Traces and reports as readable files | [records.py](src/agentic_rag/records.py) |
 | Metrics with written feedback, optional LLM judge | [metrics.py](src/agentic_rag/evaluation/metrics.py), [judge.py](src/agentic_rag/evaluation/judge.py) |
 | Stable split, separate scores for search and answers | [cases.py](src/agentic_rag/evaluation/cases.py), [evaluator.py](src/agentic_rag/evaluation/evaluator.py) |
 | Prompt optimization with GEPA | [optimization/gepa.py](src/agentic_rag/optimization/gepa.py) |
@@ -270,8 +295,8 @@ The e2e tests use Chrome if it is installed. Otherwise run `uv run playwright in
   with longer documents.
 - **A marked quote is not a guarantee.** It worked for the one page in the handbook that tries it. No
   known technique stops every injected order, so nothing dangerous should depend on it.
-- **Traces hold everything**, also passages from restricted pages. `data/traces.db` stays on your
-  computer and out of Git.
+- **Traces hold everything**, also passages from restricted pages. `data/traces/` and
+  `data/evaluations/` stay on your computer and out of Git, and nothing deletes old files.
 - **LightRAG filters only its results.** Hidden pages can still influence its ranking. Our own graph
   leaves out hidden facts as well.
 - **The graph only knows what the model wrote down.** On the first handbook, "In which month are the ice

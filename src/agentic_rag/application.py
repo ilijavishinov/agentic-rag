@@ -15,6 +15,14 @@ import dspy
 from dspy.lm15 import Message, Request
 
 from agentic_rag.assistant import Assistant
+from agentic_rag.evaluation import (
+    EvaluationService,
+    EvaluationStore,
+    JudgeMetric,
+    Metric,
+    default_metric,
+    load_cases,
+)
 from agentic_rag.ingestion import (
     DeletionGuard,
     GraphBuilder,
@@ -242,6 +250,39 @@ class Application:
 
     def assistant(self, name: WorkflowName, prompts: Path | None = None) -> Assistant:
         return Assistant(self.workflow(name, prompts), self.traces, name=name.value)
+
+    @property
+    def search_setup(self) -> str:
+        """The choices that change a score, in words, to tell reports apart."""
+        settings = self.settings
+        parts = [f"{settings.results_per_search} results per search"]
+        parts += [f"{settings.graph} graph"] if settings.graph else []
+        parts += [f"{settings.rerank} reranker"] if settings.rerank else []
+        parts += ["with summaries"] if self.store.choice("summaries") == "yes" else []
+        return ", ".join(parts)
+
+    @cached_property
+    def evaluations(self) -> EvaluationStore:
+        return EvaluationStore(self.settings.evaluations)
+
+    def metric(self, judge: bool = False) -> Metric:
+        """How answers are scored, optionally with Claude as a judge."""
+        model = StepSettings(lm=self.models.at(Effort.MEDIUM)) if judge else None
+        return default_metric(JudgeMetric(model) if model else None)
+
+    def evaluation(self) -> EvaluationService:
+        # Scoring the search must stay free, because the page does it without asking.
+        free = self.settings.rerank != RerankerName.CLAUDE
+        search = self.search(strict=True)
+        return EvaluationService(
+            load_cases(self.settings.questions),
+            {name.value: self.workflow(name) for name in WorkflowName},
+            self.metric,
+            self.evaluations,
+            search=(lambda query: search(query=query)) if free else None,
+            text_of=self.corpus.text_of,
+            setup=self.search_setup,
+        )
 
     def _standard(self) -> Workflow:
         return StandardWorkflow(

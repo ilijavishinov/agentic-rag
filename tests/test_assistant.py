@@ -42,7 +42,7 @@ def test_every_answer_leaves_a_trace(
 ) -> None:
     model.on("answer", {"answer": "The ferry costs 4 coins [1].", "answered": True})
     workflow = StandardWorkflow(ParseQuestion(), Search(retriever), WriteAnswer())
-    traces = TraceStore(tmp_path / "traces.db")
+    traces = TraceStore(tmp_path / "traces")
     assistant = Assistant(workflow, traces, name="standard")
 
     async def collect() -> list[Event]:
@@ -87,7 +87,7 @@ def test_a_failed_answer_leaves_a_trace_too(
         raise RuntimeError("No luck")
 
     model.on("answer", fail)
-    traces = TraceStore(tmp_path / "traces.db")
+    traces = TraceStore(tmp_path / "traces")
     workflow = StandardWorkflow(ParseQuestion(), Search(retriever), WriteAnswer())
     with pytest.raises(Exception, match="No luck"):
         Assistant(workflow, traces).ask("What does the ferry cost?")
@@ -112,7 +112,7 @@ def test_closing_the_stream_stops_the_run(
         return echo_question(prompt)
 
     model.on("standalone_question", wait_until_closed).on("answer", {"answer": "x"})
-    traces = TraceStore(tmp_path / "traces.db")
+    traces = TraceStore(tmp_path / "traces")
     workflow = StandardWorkflow(ParseQuestion(), Search(retriever), WriteAnswer())
     assistant = Assistant(workflow, traces)
 

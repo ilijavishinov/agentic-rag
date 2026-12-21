@@ -105,7 +105,13 @@ class AgentWorkflow(Workflow):
         self.look_up = LookUp(search, write_answer)
         self._titles = titles
         self._settings = settings or StepSettings()
+        self._max_turns = max_turns
         self.agent = dspy.ReAct(AgentSignature, tools=[look_up], max_iters=max_turns)
+
+    @property
+    def calls_per_question(self) -> tuple[int, int]:
+        # Parse, then per turn a thought and maybe a lookup, and sometimes a last summary.
+        return 3, 2 + 2 * self._max_turns
 
     def run(self, question: ParsedQuestion, evidence: Evidence) -> Draft:
         run = _Run(self.look_up, evidence, [])

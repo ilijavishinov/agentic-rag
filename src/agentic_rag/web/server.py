@@ -1,4 +1,4 @@
-"""The web server: one page, and one address that streams an answer.
+"""The web server: pages for asking, evaluating and earlier answers, and the data behind them.
 
 The server remembers nothing between requests. The page keeps the conversation and sends it
 along with each question.
@@ -6,9 +6,10 @@ along with each question.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import asdict
 from datetime import date
@@ -25,11 +26,19 @@ from starlette.routing import Route
 
 from agentic_rag.assistant import Assistant, Event, Finished, Progress, StageChanged, Token
 from agentic_rag.domain import Reader, Turn
-from agentic_rag.tracing import TraceStore
+from agentic_rag.evaluation import EvaluationBusyError, EvaluationPlan, EvaluationService
+from agentic_rag.tracing import Trace, TraceStore
 
 logger = logging.getLogger(__name__)
 
-_PAGE = Path(__file__).with_name("page.html")
+_FOLDER = Path(__file__).parent
+_FILES = {
+    "/": "page.html",
+    "/evaluation": "evaluation.html",
+    "/history": "history.html",
+    "/style.css": "style.css",
+    "/trace.js": "trace.js",
+}
 _LOCAL_NAMES = ["localhost", "127.0.0.1"]
 
 
@@ -59,16 +68,20 @@ def create_web_app(
     *,
     traces: TraceStore | None = None,
     roles: Sequence[str] = (),
+    evaluation: EvaluationService | None = None,
 ) -> Starlette:
     """Build the server. `assistants` maps the name of each workflow to its assistant.
 
-    `traces` receives the feedback, and `roles` are offered on the page.
+    `traces` receives the feedback, `roles` are offered on the page, and `evaluation` fills the
+    second page.
     """
     if default not in assistants:
         raise ValueError(f"Unknown default workflow {default!r}")
 
-    async def page(request: Request) -> Response:
-        return FileResponse(_PAGE)
+    async def file(request: Request) -> Response:
+        # Without this header, a browser may go on using an old script after an update.
+        name = _FILES[request.url.path]
+        return FileResponse(_FOLDER / name, headers={"Cache-Control": "no-cache"})
 
     async def workflows(request: Request) -> Response:
         return JSONResponse({"names": list(assistants), "default": default, "roles": list(roles)})
@@ -81,7 +94,10 @@ def create_web_app(
         if assistant is None:
             message = f"Unknown workflow {body.workflow!r}. Available: {list(assistants)}"
             return JSONResponse({"error": message}, status_code=400)
-        return StreamingResponse(_lines(assistant, body), media_type="application/x-ndjson")
+        return StreamingResponse(
+            _as_lines(_answer_events(assistant, body), "Answering failed"),
+            media_type="application/x-ndjson",
+        )
 
     async def feedback(request: Request) -> Response:
         body = await _parse(request, FeedbackRequest)
@@ -93,14 +109,83 @@ def create_web_app(
 
     return Starlette(
         routes=[
-            Route("/", page),
+            *(Route(path, file) for path in _FILES),
             Route("/api/workflows", workflows),
             Route("/api/ask", ask, methods=["POST"]),
             Route("/api/feedback", feedback, methods=["POST"]),
+            *_history_routes(traces),
+            *_evaluation_routes(evaluation),
         ],
         # Refuses requests for other host names, which a website can point at 127.0.0.1.
         middleware=[Middleware(TrustedHostMiddleware, allowed_hosts=_LOCAL_NAMES)],
     )
+
+
+def _history_routes(traces: TraceStore | None) -> list[Route]:
+    """Earlier answers. Shows all of them, whoever asked, because the computer has one owner."""
+
+    def to_json(trace: Trace) -> dict[str, Any]:
+        path = traces.path(trace.id) if traces else None
+        return asdict(trace) | {"asked_at": trace.asked_at.isoformat(), "file": str(path or "")}
+
+    async def recent(request: Request) -> Response:
+        limit = request.query_params.get("limit", "100")
+        if not limit.isdecimal():
+            return JSONResponse({"error": "The limit must be a number"}, status_code=400)
+        found = await asyncio.to_thread(traces.recent, int(limit)) if traces else []
+        return JSONResponse([to_json(trace) | {"stages": None} for trace in found])
+
+    async def one(request: Request) -> Response:
+        trace = traces.get(request.path_params["id"]) if traces else None
+        if trace is None:
+            return JSONResponse({"error": "There is no such trace"}, status_code=404)
+        return JSONResponse(to_json(trace))
+
+    return [Route("/api/traces", recent), Route("/api/traces/{id}", one)]
+
+
+def _evaluation_routes(evaluation: EvaluationService | None) -> list[Route]:
+    if evaluation is None:
+
+        async def missing(request: Request) -> Response:
+            return JSONResponse({"error": "There is no question set to evaluate"}, status_code=404)
+
+        return [Route("/api/evaluation", missing)]
+
+    async def overview(request: Request) -> Response:
+        return JSONResponse(evaluation.overview())
+
+    async def report(request: Request) -> Response:
+        found = evaluation.report(request.path_params["id"])
+        if found is None:
+            return JSONResponse({"error": "There is no such report"}, status_code=404)
+        return JSONResponse(found)
+
+    async def search(request: Request) -> Response:
+        limit = request.query_params.get("limit", "10")
+        if not limit.isdecimal() or not 1 <= int(limit) <= 50:
+            return JSONResponse({"error": "The limit must be from 1 to 50"}, status_code=400)
+        return JSONResponse(await asyncio.to_thread(evaluation.search_scores, int(limit)))
+
+    async def run(request: Request) -> Response:
+        plan = await _parse(request, EvaluationPlan)
+        if isinstance(plan, Response):
+            return plan
+        try:
+            evaluation.check(plan)
+        except EvaluationBusyError as error:
+            return JSONResponse({"error": str(error)}, status_code=409)
+        except ValueError as error:
+            return JSONResponse({"error": str(error)}, status_code=400)
+        lines = _as_lines(evaluation.run(plan), "Evaluating failed")
+        return StreamingResponse(lines, media_type="application/x-ndjson")
+
+    return [
+        Route("/api/evaluation", overview),
+        Route("/api/evaluation/search", search),
+        Route("/api/evaluation/reports/{id}", report),
+        Route("/api/evaluation/run", run, methods=["POST"]),
+    ]
 
 
 async def _parse[Body: BaseModel](request: Request, model: type[Body]) -> Body | Response:
@@ -115,15 +200,21 @@ async def _parse[Body: BaseModel](request: Request, model: type[Body]) -> Body |
         return JSONResponse({"error": str(error)}, status_code=400)
 
 
-async def _lines(assistant: Assistant, body: AskRequest) -> AsyncIterator[str]:
+async def _answer_events(assistant: Assistant, body: AskRequest) -> AsyncGenerator[dict[str, Any]]:
+    async with aclosing(assistant.stream(body.question, body.history, body.reader)) as events:
+        async for event in events:
+            yield _to_json(event)
+
+
+async def _as_lines(source: AsyncGenerator[dict[str, Any]], problem: str) -> AsyncIterator[str]:
     """One JSON object per line. A failure is the last line, because the status is already sent."""
     try:
-        # Closing the stream at once, when the browser leaves, ends the workflow behind it.
-        async with aclosing(assistant.stream(body.question, body.history, body.reader)) as events:
+        # Closing the stream at once, when the browser leaves, ends the work behind it.
+        async with aclosing(source) as events:
             async for event in events:
-                yield json.dumps(_to_json(event), ensure_ascii=False) + "\n"
+                yield json.dumps(event, ensure_ascii=False) + "\n"
     except Exception as error:
-        logger.exception("Answering failed")
+        logger.exception(problem)
         message = str(error) or type(error).__name__
         yield json.dumps({"type": "error", "message": message}, ensure_ascii=False) + "\n"
 
